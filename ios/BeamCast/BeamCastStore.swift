@@ -45,6 +45,8 @@ final class BeamCastStore: ObservableObject {
 
     private var browsers: [NWBrowser] = []
     private var webSocketTask: URLSessionWebSocketTask?
+    private let castV2Client = CastV2Client()
+    private let dlnaService = DlnaDiscoveryAndSoapService()
     private var timeObserver: Any?
     private var userManuallyDisconnected: Bool = false
 
@@ -61,6 +63,15 @@ final class BeamCastStore: ObservableObject {
 
         loadConfig()
         loadBrowserState()
+
+        castV2Client.onStatusUpdate = { [weak self] status in
+            guard let self, self.selectedDevice?.protocolType == .chromecast else { return }
+            self.playback.isPlaying = status.isPlaying
+            self.playback.isBuffering = status.isBuffering
+            self.playback.positionMs = status.positionMs
+            self.playback.durationMs = status.durationMs
+            self.playback.volume = status.volume
+        }
 
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -440,6 +451,14 @@ final class BeamCastStore: ObservableObject {
             browsers.append(browser)
         }
 
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let dlnaDevices = await self.dlnaService.discoverMediaRenderers()
+            for dev in dlnaDevices {
+                self.upsertDevice(dev)
+            }
+        }
+
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             isScanning = false
@@ -489,6 +508,20 @@ final class BeamCastStore: ObservableObject {
     func addManualDevice(name: String, host: String, port: Int, protocolType: CastProtocol) {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanHost.isEmpty else { return }
+
+        if protocolType == .upnpDlna && (cleanHost.hasPrefix("http://") || cleanHost.hasPrefix("https://")) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let parsed = await self.dlnaService.fetchDescriptor(locationUrl: cleanHost) {
+                    self.upsertDevice(parsed)
+                    self.selectDevice(parsed)
+                } else {
+                    self.showToast("Could not reach DLNA descriptor URL")
+                }
+            }
+            return
+        }
+
         let device = CastDevice(
             id: "\(protocolType.rawValue):\(cleanHost):\(port)",
             name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "TV (\(cleanHost))" : name,
@@ -511,8 +544,20 @@ final class BeamCastStore: ObservableObject {
 
     func selectDevice(_ device: CastDevice, isAutoConnect: Bool = false) {
         userManuallyDisconnected = false
+        webSocketTask?.cancel(with: .normalClosure, reason: nil)
+        webSocketTask = nil
+        castV2Client.disconnect()
         selectedDevice = device
-        connectWebSocketIfSupported(device)
+
+        switch device.protocolType {
+        case .localReceiver:
+            connectWebSocketIfSupported(device)
+        case .chromecast:
+            castV2Client.connect(host: device.host, port: device.port)
+        case .upnpDlna, .airPlay:
+            break
+        }
+
         showToast(isAutoConnect ? "Auto-connected to \(device.name)" : "Connected to \(device.name)")
     }
 
@@ -520,6 +565,7 @@ final class BeamCastStore: ObservableObject {
         userManuallyDisconnected = true
         webSocketTask?.cancel(with: .normalClosure, reason: nil)
         webSocketTask = nil
+        castV2Client.disconnect()
         selectedDevice = nil
         showToast("Disconnected receiver")
     }
@@ -568,7 +614,9 @@ final class BeamCastStore: ObservableObject {
         if stream.kind.isSubtitle {
             activeSubtitleUrl = stream.url
             playback.subtitleUrl = stream.url
-            sendWsCommand(["type": "SET_SUBTITLE", "value": stream.url])
+            if selectedDevice?.protocolType == .localReceiver {
+                sendWsCommand(["type": "SET_SUBTITLE", "value": stream.url])
+            }
             showToast("Attached subtitle track")
             return
         }
@@ -579,13 +627,15 @@ final class BeamCastStore: ObservableObject {
         playback.qualityLabel = stream.kind == .hls ? "Adaptive HLS" : stream.kind.rawValue
         playback.isPlaying = true
 
-        if let mediaUrl = URL(string: stream.url) {
-            let item = AVPlayerItem(url: mediaUrl)
-            player.replaceCurrentItem(with: item)
-            player.play()
+        guard let device = selectedDevice else {
+            playLocallyOrAirPlay(urlString: stream.url)
+            showToast("Playing in AirPlay / Local Player")
+            return
         }
 
-        if let device = selectedDevice, device.protocolType == .localReceiver {
+        switch device.protocolType {
+        case .localReceiver:
+            player.pause()
             var payload: [String: Any] = [
                 "type": "LOAD",
                 "url": stream.url,
@@ -596,44 +646,119 @@ final class BeamCastStore: ObservableObject {
             }
             sendWsCommand(payload)
             showToast("Casting to \(device.name)")
-        } else {
-            showToast("Playing in AirPlay / Local Player")
+
+        case .chromecast:
+            player.pause()
+            castV2Client.loadMedia(
+                host: device.host,
+                port: device.port,
+                url: stream.url,
+                title: stream.title,
+                subtitleUrl: activeSubtitleUrl
+            )
+            showToast("Casting to \(device.name)")
+
+        case .upnpDlna:
+            player.pause()
+            if let controlUrl = device.avTransportControlUrl {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let setOk = await self.dlnaService.setAvTransportUri(controlUrl: controlUrl, mediaUrl: stream.url, title: stream.title)
+                    let playOk = setOk ? await self.dlnaService.play(controlUrl: controlUrl) : false
+                    self.playback.isPlaying = playOk
+                    self.showToast(playOk ? "Casting via DLNA to \(device.name)" : "DLNA device rejected stream")
+                }
+            } else {
+                showToast("Device lacks DLNA AVTransport URL (enter http://.../description.xml)")
+            }
+
+        case .airPlay:
+            playLocallyOrAirPlay(urlString: stream.url)
+            showToast("Playing for AirPlay (\(device.name))")
+        }
+    }
+
+    private func playLocallyOrAirPlay(urlString: String) {
+        if let mediaUrl = URL(string: urlString) {
+            let item = AVPlayerItem(url: mediaUrl)
+            player.replaceCurrentItem(with: item)
+            player.play()
         }
     }
 
     func togglePlayPause() {
-        if playback.isPlaying {
-            player.pause()
-            playback.isPlaying = false
-            sendWsCommand(["type": "PAUSE"])
-        } else {
-            player.play()
-            playback.isPlaying = true
-            sendWsCommand(["type": "PLAY"])
+        let willPlay = !playback.isPlaying
+        switch selectedDevice?.protocolType {
+        case .localReceiver:
+            playback.isPlaying = willPlay
+            sendWsCommand(["type": willPlay ? "PLAY" : "PAUSE"])
+        case .chromecast:
+            playback.isPlaying = willPlay
+            if willPlay { castV2Client.play() } else { castV2Client.pause() }
+        case .upnpDlna:
+            guard let ctrl = selectedDevice?.avTransportControlUrl else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let ok = willPlay ? await self.dlnaService.play(controlUrl: ctrl) : await self.dlnaService.pause(controlUrl: ctrl)
+                if ok { self.playback.isPlaying = willPlay }
+            }
+        case .airPlay, nil:
+            if willPlay { player.play() } else { player.pause() }
+            playback.isPlaying = willPlay
         }
     }
 
     func stopPlayback() {
-        player.pause()
-        player.replaceCurrentItem(with: nil)
+        switch selectedDevice?.protocolType {
+        case .localReceiver:
+            sendWsCommand(["type": "STOP"])
+        case .chromecast:
+            castV2Client.stop()
+        case .upnpDlna:
+            if let ctrl = selectedDevice?.avTransportControlUrl {
+                Task { _ = await dlnaService.stop(controlUrl: ctrl) }
+            }
+        case .airPlay, nil:
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+        }
         playback.isPlaying = false
         playback.positionMs = 0
-        sendWsCommand(["type": "STOP"])
     }
 
     func seek(toMs targetMs: Double) {
         let clamped = targetMs.isFinite ? max(0, targetMs) : 0
         playback.positionMs = clamped
-        let cmTime = CMTime(seconds: clamped / 1000.0, preferredTimescale: 600)
-        player.seek(to: cmTime)
-        sendWsCommand(["type": "SEEK", "value": Int(clamped)])
+        switch selectedDevice?.protocolType {
+        case .localReceiver:
+            sendWsCommand(["type": "SEEK", "value": Int(clamped)])
+        case .chromecast:
+            castV2Client.seek(toMs: clamped)
+        case .upnpDlna:
+            if let ctrl = selectedDevice?.avTransportControlUrl {
+                Task { _ = await dlnaService.seek(controlUrl: ctrl, positionMs: clamped) }
+            }
+        case .airPlay, nil:
+            let cmTime = CMTime(seconds: clamped / 1000.0, preferredTimescale: 600)
+            player.seek(to: cmTime)
+        }
     }
 
     func setVolume(_ value: Double) {
         let clamped = min(1.0, max(0.0, value))
         playback.volume = clamped
-        player.volume = Float(clamped)
-        sendWsCommand(["type": "SET_VOLUME", "value": clamped])
+        switch selectedDevice?.protocolType {
+        case .localReceiver:
+            sendWsCommand(["type": "SET_VOLUME", "value": clamped])
+        case .chromecast:
+            castV2Client.setVolume(clamped)
+        case .upnpDlna:
+            if let ctrl = selectedDevice?.renderingControlUrl {
+                Task { _ = await dlnaService.setVolume(renderingControlUrl: ctrl, percent: Int(clamped * 100)) }
+            }
+        case .airPlay, nil:
+            player.volume = Float(clamped)
+        }
     }
 
     func setSpeed(_ speed: Double) {
@@ -641,7 +766,9 @@ final class BeamCastStore: ObservableObject {
         if playback.isPlaying {
             player.rate = Float(speed)
         }
-        sendWsCommand(["type": "SET_SPEED", "value": speed])
+        if selectedDevice?.protocolType == .localReceiver {
+            sendWsCommand(["type": "SET_SPEED", "value": speed])
+        }
     }
 
     private func sendWsCommand(_ dict: [String: Any]) {
@@ -655,7 +782,9 @@ final class BeamCastStore: ObservableObject {
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self, self.selectedDevice?.protocolType != .localReceiver else { return }
+                guard let self else { return }
+                let proto = self.selectedDevice?.protocolType
+                guard proto == nil || proto == .airPlay else { return }
                 let posMs = time.seconds * 1000.0
                 if posMs.isFinite {
                     self.playback.positionMs = max(0, posMs)

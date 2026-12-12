@@ -21,6 +21,8 @@ import com.example.data.model.NetworkDiagnostics
 import com.example.data.model.PlaybackState
 import com.example.data.model.QualityOption
 import com.example.data.model.SubtitleOption
+import com.example.network.CastV2Client
+import com.example.network.CastV2Status
 import com.example.network.DeviceDiscoveryManager
 import com.example.network.DlnaSoapClient
 import com.example.network.GitHubReleaseRepository
@@ -60,6 +62,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val discoveryManager = DeviceDiscoveryManager(application, dlnaClient)
     val localServer = LocalReceiverServer(application, gitHubRepo)
     private val remoteWsClient = RemoteReceiverClient()
+    private val castV2Client = CastV2Client()
     val playbackController = ReceiverPlaybackController(application)
 
     private val _appMode = MutableStateFlow(
@@ -98,14 +101,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val playbackState: StateFlow<PlaybackState> = combine(
         _selectedDevice,
         playbackController.playbackState,
+        playbackController.castSessionActive,
+        castV2Client.status,
         _remotePlaybackState
-    ) { device, localState, remoteState ->
+    ) { device, localState, castSessionActive, castV2State, remoteState ->
         when (device?.protocol) {
-            null, CastProtocol.ON_DEVICE_TV, CastProtocol.CHROMECAST -> {
+            null, CastProtocol.ON_DEVICE_TV -> {
                 localState.copy(
                     isConnected = device != null || localState.currentStreamUrl.isNotBlank(),
                     activeDevice = device
                 )
+            }
+            CastProtocol.CHROMECAST -> {
+                if (castSessionActive) {
+                    localState.copy(isConnected = true, activeDevice = device)
+                } else if (castV2State.connected || castV2State.isPlaying || castV2State.isBuffering || castV2State.mediaSessionId != null) {
+                    remoteState.copy(
+                        isConnected = true,
+                        activeDevice = device,
+                        isPlaying = castV2State.isPlaying,
+                        isBuffering = castV2State.isBuffering,
+                        positionMs = castV2State.positionMs,
+                        durationMs = castV2State.durationMs,
+                        volume = castV2State.volume,
+                        statusText = castV2State.statusText
+                    )
+                } else {
+                    remoteState.copy(activeDevice = device)
+                }
             }
             else -> remoteState.copy(activeDevice = device)
         }
@@ -300,10 +323,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectDevice(device: CastDevice) {
         dlnaPollingJob?.cancel()
         remoteWsClient.disconnect()
+        castV2Client.disconnect()
         _selectedDevice.value = device
 
-        if (device.protocol == CastProtocol.LOCAL_RECEIVER && device.id != "builtin:web_receiver") {
-            device.webSocketUrl?.let { remoteWsClient.connect(it) }
+        when (device.protocol) {
+            CastProtocol.LOCAL_RECEIVER -> {
+                if (device.id != "builtin:web_receiver") {
+                    device.webSocketUrl?.let { remoteWsClient.connect(it) }
+                }
+            }
+            CastProtocol.CHROMECAST -> {
+                val routeSelected = discoveryManager.selectCastRoute(device)
+                if (!routeSelected && device.host.isNotBlank() && device.host != "cast-route") {
+                    castV2Client.connect(device.host, device.port)
+                } else if (device.host.isNotBlank() && device.host != "cast-route" && !playbackController.castSessionActive.value) {
+                    castV2Client.connect(device.host, device.port)
+                }
+            }
+            else -> {}
         }
 
         _remotePlaybackState.update {
@@ -319,6 +356,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnectDevice() {
         dlnaPollingJob?.cancel()
         remoteWsClient.disconnect()
+        castV2Client.disconnect()
+        discoveryManager.unselectCastRoute()
         _selectedDevice.value = null
         _remotePlaybackState.update { PlaybackState() }
         showMessage("Disconnected receiver")
@@ -386,10 +425,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         when (target.protocol) {
-            CastProtocol.ON_DEVICE_TV, CastProtocol.CHROMECAST -> {
-                if (target.protocol == CastProtocol.ON_DEVICE_TV) {
-                    _appMode.value = AppMode.RECEIVER
-                }
+            CastProtocol.ON_DEVICE_TV -> {
+                _appMode.value = AppMode.RECEIVER
                 playbackController.loadMedia(
                     url = stream.url,
                     title = stream.title,
@@ -397,6 +434,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     maxBitrateKbps = config.value.maxBitrateKbps
                 )
                 showMessage("Streaming to ${target.name}")
+            }
+            CastProtocol.CHROMECAST -> {
+                val resolvedHostDevice = if (target.host == "cast-route" || target.host.isBlank()) {
+                    discoveredDevices.value.firstOrNull {
+                        it.protocol == CastProtocol.CHROMECAST &&
+                            it.host.isNotBlank() &&
+                            it.host != "cast-route" &&
+                            it.name.equals(target.name, ignoreCase = true)
+                    } ?: target
+                } else {
+                    target
+                }
+
+                if (playbackController.castSessionActive.value) {
+                    playbackController.loadMedia(
+                        url = stream.url,
+                        title = stream.title,
+                        subtitleUrl = subtitle,
+                        maxBitrateKbps = config.value.maxBitrateKbps
+                    )
+                    showMessage("Casting to ${target.name}")
+                } else if (resolvedHostDevice.host.isNotBlank() && resolvedHostDevice.host != "cast-route") {
+                    _remotePlaybackState.update {
+                        it.copy(
+                            isConnected = true,
+                            activeDevice = resolvedHostDevice,
+                            currentStreamUrl = stream.url,
+                            currentTitle = stream.title,
+                            activeSubtitleUrl = subtitle,
+                            isBuffering = true,
+                            statusText = "Launching Cast Media Receiver…"
+                        )
+                    }
+                    castV2Client.loadMedia(
+                        host = resolvedHostDevice.host,
+                        port = resolvedHostDevice.port,
+                        url = stream.url,
+                        title = stream.title,
+                        subtitleUrl = subtitle
+                    )
+                    showMessage("Casting to ${resolvedHostDevice.name}")
+                } else {
+                    discoveryManager.selectCastRoute(target)
+                    showMessage("Tap the Cast button in Devices to connect ${target.name}")
+                }
             }
             CastProtocol.LOCAL_RECEIVER -> {
                 _remotePlaybackState.update {
@@ -519,8 +601,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = playbackState.value
         val device = _selectedDevice.value
         when (device?.protocol) {
-            null, CastProtocol.ON_DEVICE_TV, CastProtocol.CHROMECAST -> {
+            null, CastProtocol.ON_DEVICE_TV -> {
                 if (current.isPlaying) playbackController.pause() else playbackController.play()
+            }
+            CastProtocol.CHROMECAST -> {
+                if (playbackController.castSessionActive.value) {
+                    if (current.isPlaying) playbackController.pause() else playbackController.play()
+                } else {
+                    if (current.isPlaying) castV2Client.pause() else castV2Client.play()
+                }
             }
             CastProtocol.LOCAL_RECEIVER -> {
                 val cmd = if (current.isPlaying) "PAUSE" else "PLAY"
@@ -542,7 +631,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun stopPlayback() {
         val device = _selectedDevice.value
         when (device?.protocol) {
-            null, CastProtocol.ON_DEVICE_TV, CastProtocol.CHROMECAST -> playbackController.stop()
+            null, CastProtocol.ON_DEVICE_TV -> playbackController.stop()
+            CastProtocol.CHROMECAST -> {
+                if (playbackController.castSessionActive.value) playbackController.stop()
+                else castV2Client.stop()
+                _remotePlaybackState.update { it.copy(isPlaying = false, positionMs = 0L, statusText = "Stopped") }
+            }
             CastProtocol.LOCAL_RECEIVER -> {
                 if (device.id == "builtin:web_receiver") localServer.sendControlToWebReceivers("STOP")
                 else remoteWsClient.sendControl("STOP")
@@ -564,7 +658,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val clamped = positionMs.coerceAtLeast(0L)
         val device = _selectedDevice.value
         when (device?.protocol) {
-            null, CastProtocol.ON_DEVICE_TV, CastProtocol.CHROMECAST -> playbackController.seekTo(clamped)
+            null, CastProtocol.ON_DEVICE_TV -> playbackController.seekTo(clamped)
+            CastProtocol.CHROMECAST -> {
+                if (playbackController.castSessionActive.value) playbackController.seekTo(clamped)
+                else castV2Client.seek(clamped)
+                _remotePlaybackState.update { it.copy(positionMs = clamped) }
+            }
             CastProtocol.LOCAL_RECEIVER -> {
                 if (device.id == "builtin:web_receiver") localServer.sendControlToWebReceivers("SEEK", clamped)
                 else remoteWsClient.sendControl("SEEK", clamped)
@@ -585,7 +684,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val clamped = volume.coerceIn(0f, 1f)
         val device = _selectedDevice.value
         when (device?.protocol) {
-            null, CastProtocol.ON_DEVICE_TV, CastProtocol.CHROMECAST -> playbackController.setVolume(clamped)
+            null, CastProtocol.ON_DEVICE_TV -> playbackController.setVolume(clamped)
+            CastProtocol.CHROMECAST -> {
+                if (playbackController.castSessionActive.value) playbackController.setVolume(clamped)
+                else castV2Client.setVolume(clamped)
+                _remotePlaybackState.update { it.copy(volume = clamped, isMuted = clamped == 0f) }
+            }
             CastProtocol.LOCAL_RECEIVER -> {
                 if (device.id == "builtin:web_receiver") localServer.sendControlToWebReceivers("SET_VOLUME", clamped)
                 else remoteWsClient.sendControl("SET_VOLUME", clamped)
@@ -699,6 +803,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         dlnaPollingJob?.cancel()
         remoteWsClient.disconnect()
+        castV2Client.disconnect()
         discoveryManager.release()
         localServer.stop()
         playbackController.release()

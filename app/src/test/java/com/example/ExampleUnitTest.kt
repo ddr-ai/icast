@@ -5,6 +5,8 @@ import com.example.data.model.DeveloperConfig
 import com.example.data.model.GitHubReleaseInfo
 import com.example.data.model.MediaStreamKind
 import com.example.data.model.ReleaseAsset
+import com.example.network.CastProtobufMessage
+import com.example.network.CastV2Client
 import com.example.network.DlnaSoapClient
 import com.example.network.GitHubReleaseRepository
 import com.example.network.LocalReceiverServer
@@ -113,5 +115,21 @@ class ExampleUnitTest {
         assertTrue(html.contains("http://192.168.1.42:8080/beamcast-tv.apk"))
         assertTrue(html.contains("http://192.168.1.42:8080/receiver"))
         assertTrue(html.contains("Living Room Google TV"))
+    }
+
+    @Test
+    fun `CastV2Client encodes and decodes CastMessage protobuf packets`() {
+        val original = CastProtobufMessage(
+            protocolVersion = 0,
+            sourceId = "sender-0",
+            destinationId = "receiver-0",
+            namespace = "urn:x-cast:com.google.cast.receiver",
+            payloadType = 0,
+            payloadUtf8 = """{"type":"LAUNCH","appId":"CC1AD845","requestId":1}"""
+        )
+        val encoded = CastV2Client.encodeCastMessage(original)
+        val decoded = CastV2Client.decodeCastMessage(encoded)
+        assertNotNull(decoded)
+        assertEquals(original, decoded)
     }
 }

@@ -71,6 +71,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.view.ContextThemeWrapper
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.mediarouter.app.MediaRouteButton
 import com.example.R
 import com.example.data.model.CastDevice
 import com.example.data.model.CastProtocol
@@ -79,6 +82,7 @@ import com.example.ui.components.GoogleTvSideloadCard
 import com.example.ui.theme.BroadcastAmber
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.SignalEmerald
+import com.google.android.gms.cast.framework.CastButtonFactory
 
 @Composable
 fun DevicesScreen(
@@ -151,7 +155,24 @@ fun DevicesScreen(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (diagnostics.castSdkAvailable) {
+                        AndroidView(
+                            factory = { ctx ->
+                                val themed = ContextThemeWrapper(ctx, android.R.style.Theme_DeviceDefault)
+                                MediaRouteButton(themed).apply {
+                                    contentDescription = "Google Cast route picker"
+                                    runCatching { CastButtonFactory.setUpMediaRouteButton(themed, this) }
+                                }
+                            },
+                            modifier = Modifier
+                                .size(42.dp)
+                                .testTag("google_cast_route_button")
+                        )
+                    }
                     OutlinedButton(
                         onClick = { showManualDialog = true },
                         modifier = Modifier.testTag("manual_device_button")
@@ -498,16 +519,25 @@ private fun ManualEndpointDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(
                         selected = protocol == CastProtocol.LOCAL_RECEIVER,
-                        onClick = { protocol = CastProtocol.LOCAL_RECEIVER },
-                        label = { Text("BeamCast WS") }
+                        onClick = {
+                            protocol = CastProtocol.LOCAL_RECEIVER
+                            if (portStr == "8009") portStr = "8080"
+                        },
+                        label = { Text("BeamCast (:8080)") }
                     )
                     FilterChip(
                         selected = protocol == CastProtocol.CHROMECAST,
-                        onClick = { protocol = CastProtocol.CHROMECAST },
-                        label = { Text("Cast Host") }
+                        onClick = {
+                            protocol = CastProtocol.CHROMECAST
+                            if (portStr == "8080") portStr = "8009"
+                        },
+                        label = { Text("Chromecast / Google TV (:8009)") }
                     )
                 }
             }

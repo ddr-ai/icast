@@ -41,6 +41,8 @@ struct CastDevice: Identifiable, Hashable, Codable {
     var port: Int
     var protocolType: CastProtocol
     var subtitle: String
+    var avTransportControlUrl: String? = nil
+    var renderingControlUrl: String? = nil
 }
 
 struct DetectedStream: Identifiable, Hashable {

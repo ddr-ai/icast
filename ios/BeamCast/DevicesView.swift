@@ -105,13 +105,28 @@ struct DevicesView: View {
                 NavigationStack {
                     Form {
                         TextField("Receiver Name (optional)", text: $manualName)
-                        TextField("IPv4 Address (e.g. 192.168.1.42)", text: $manualHost)
-                            .keyboardType(.decimalPad)
+                        TextField(
+                            manualProtocol == .upnpDlna
+                                ? "IP or http://.../description.xml"
+                                : "IPv4 Address (e.g. 192.168.1.42)",
+                            text: $manualHost
+                        )
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .keyboardType(.URL)
                         TextField("Port", text: $manualPort)
                             .keyboardType(.numberPad)
                         Picker("Protocol", selection: $manualProtocol) {
                             ForEach(CastProtocol.allCases) { proto in
                                 Text(proto.rawValue).tag(proto)
+                            }
+                        }
+                        .onChange(of: manualProtocol) { newProto in
+                            switch newProto {
+                            case .localReceiver: manualPort = "8080"
+                            case .chromecast: manualPort = "8009"
+                            case .airPlay: manualPort = "7000"
+                            case .upnpDlna: manualPort = "80"
                             }
                         }
                     }

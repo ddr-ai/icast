@@ -43,6 +43,7 @@ class DeviceDiscoveryManager(
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
     private val discoveredMap = ConcurrentHashMap<String, CastDevice>()
+    private val routeMap = ConcurrentHashMap<String, MediaRouter.RouteInfo>()
 
     private val _devices = MutableStateFlow<List<CastDevice>>(emptyList())
     val devices: StateFlow<List<CastDevice>> = _devices.asStateFlow()
@@ -104,6 +105,7 @@ class DeviceDiscoveryManager(
                     }
 
                     override fun onRouteRemoved(router: MediaRouter, route: MediaRouter.RouteInfo) {
+                        routeMap.remove(route.id)
                         discoveredMap.remove("route:${route.id}")
                         publishDevices()
                     }
@@ -117,16 +119,37 @@ class DeviceDiscoveryManager(
 
     private fun addMediaRouteDevice(route: MediaRouter.RouteInfo) {
         if (route.isDefault || route.isBluetooth) return
+        routeMap[route.id] = route
         val device = CastDevice(
             id = "route:${route.id}",
             name = route.name.orEmpty().ifBlank { "Cast Receiver" },
             host = "cast-route",
             port = 8009,
             protocol = CastProtocol.CHROMECAST,
-            modelName = route.description.orEmpty().ifBlank { "Google Cast Route" }
+            modelName = route.description.orEmpty().ifBlank { "Google Cast / Google TV" }
         )
         discoveredMap[device.id] = device
         publishDevices()
+    }
+
+    fun selectCastRoute(device: CastDevice): Boolean {
+        val directRoute = routeMap[device.id.removePrefix("route:")]
+        val byName = routeMap.values.firstOrNull {
+            it.name.equals(device.name, ignoreCase = true)
+        }
+        val target = directRoute ?: byName ?: return false
+        scope.launch(Dispatchers.Main) {
+            runCatching { target.select() }
+        }
+        return true
+    }
+
+    fun unselectCastRoute() {
+        scope.launch(Dispatchers.Main) {
+            runCatching {
+                mediaRouter?.unselect(MediaRouter.UNSELECT_REASON_DISCONNECTED)
+            }
+        }
     }
 
     fun startDiscovery(enableSsdp: Boolean = true) {
