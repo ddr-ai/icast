@@ -130,6 +130,16 @@ data class GitHubReleaseInfo(
     val assets: List<ReleaseAsset>
 )
 
+data class GitHubActionsRunInfo(
+    val id: Long,
+    val name: String,
+    val status: String,
+    val conclusion: String,
+    val headBranch: String,
+    val createdAt: String,
+    val htmlUrl: String
+)
+
 data class NetworkDiagnostics(
     val localIpAddress: String = "127.0.0.1",
     val serverRunning: Boolean = false,

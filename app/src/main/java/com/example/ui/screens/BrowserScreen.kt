@@ -3,13 +3,16 @@ package com.example.ui.screens
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,8 +48,10 @@ import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.ClearAll
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tv
@@ -70,6 +75,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -114,12 +120,31 @@ fun BrowserScreen(
     onOpenDevicesTab: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
-    var urlInput by remember(currentUrl) { mutableStateOf(currentUrl) }
+    val isWebActive = currentUrl.startsWith("http://") || currentUrl.startsWith("https://")
+    var urlInput by remember(currentUrl) {
+        mutableStateOf(if (isWebActive) currentUrl else "")
+    }
+    var lastRequestedUrl by remember { mutableStateOf(currentUrl) }
+    var canGoBack by remember { mutableStateOf(false) }
     var pageTitle by remember { mutableStateOf("BeamCast Browser") }
     var pageProgress by remember { mutableIntStateOf(100) }
     var showStreamsSheet by remember { mutableStateOf(false) }
     var showBookmarksBar by remember { mutableStateOf(true) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val pageUrlHolder = remember {
+        object {
+            @Volatile
+            var current: String = currentUrl
+        }
+    }
+
+    BackHandler(enabled = isWebActive) {
+        if (canGoBack && webViewRef?.canGoBack() == true) {
+            webViewRef?.goBack()
+        } else {
+            onNavigateUrl("beamcast://home")
+        }
+    }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -144,19 +169,31 @@ fun BrowserScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        IconButton(
-                            onClick = { webViewRef?.goBack() },
-                            modifier = Modifier.testTag("browser_back_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        if (isWebActive) {
+                            IconButton(
+                                onClick = {
+                                    if (webViewRef?.canGoBack() == true) webViewRef?.goBack()
+                                    else onNavigateUrl("beamcast://home")
+                                },
+                                modifier = Modifier.testTag("browser_back_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { onNavigateUrl("beamcast://home") },
+                                modifier = Modifier.testTag("browser_home_button")
+                            ) {
+                                Icon(Icons.Rounded.Home, contentDescription = "Browser Home", tint = ElectricCyan)
+                            }
                         }
 
                         OutlinedTextField(
                             value = urlInput,
                             onValueChange = { urlInput = it },
-                            placeholder = { Text("URL or .m3u8 / .mpd / .mp4", maxLines = 1) },
+                            placeholder = { Text("Search or enter URL / .m3u8", maxLines = 1) },
                             singleLine = true,
                             leadingIcon = {
                                 Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -174,28 +211,37 @@ fun BrowserScreen(
                             shape = RoundedCornerShape(14.dp)
                         )
 
-                        IconButton(
-                            onClick = {
-                                if (isBookmarked) {
-                                    bookmarks.firstOrNull { it.url == currentUrl }?.let { onRemoveBookmark(it.id) }
-                                } else {
-                                    onAddBookmark(pageTitle, currentUrl)
-                                }
-                            },
-                            modifier = Modifier.testTag("browser_bookmark_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                contentDescription = "Toggle bookmark",
-                                tint = if (isBookmarked) BroadcastAmber else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        if (isWebActive) {
+                            IconButton(
+                                onClick = {
+                                    if (isBookmarked) {
+                                        bookmarks.firstOrNull { it.url == currentUrl }?.let { onRemoveBookmark(it.id) }
+                                    } else {
+                                        onAddBookmark(pageTitle, currentUrl)
+                                    }
+                                },
+                                modifier = Modifier.testTag("browser_bookmark_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                    contentDescription = "Toggle bookmark",
+                                    tint = if (isBookmarked) BroadcastAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
 
-                        IconButton(
-                            onClick = { webViewRef?.reload() },
-                            modifier = Modifier.testTag("browser_refresh_button")
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Reload page")
+                            IconButton(
+                                onClick = { onNavigateUrl("beamcast://home") },
+                                modifier = Modifier.testTag("browser_home_button")
+                            ) {
+                                Icon(Icons.Rounded.Home, contentDescription = "Return to Media Hub")
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { webViewRef?.reload() ?: onNavigateUrl("https://hlsjs.video-dev.org/demo/") },
+                                modifier = Modifier.testTag("browser_launch_web_button")
+                            ) {
+                                Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open Web Browser", tint = ElectricCyan)
+                            }
                         }
                     }
 
@@ -251,13 +297,15 @@ fun BrowserScreen(
                             }
                         )
 
-                        AssistChip(
-                            onClick = { showBookmarksBar = !showBookmarksBar },
-                            label = { Text(if (showBookmarksBar) "Hide Streams" else "Quick Streams") },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Bookmark, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
-                        )
+                        if (isWebActive) {
+                            AssistChip(
+                                onClick = { showBookmarksBar = !showBookmarksBar },
+                                label = { Text(if (showBookmarksBar) "Hide Streams" else "Quick Streams") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Bookmark, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -273,7 +321,7 @@ fun BrowserScreen(
             }
 
             // Collapsible Bookmarks & Public Test Streams Ribbon
-            AnimatedVisibility(visible = showBookmarksBar && bookmarks.isNotEmpty()) {
+            AnimatedVisibility(visible = isWebActive && showBookmarksBar && bookmarks.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -332,107 +380,246 @@ fun BrowserScreen(
                 }
             }
 
-            // Embedded WebView Media Browser with Real-Time Network & DOM Stream Sniffer
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            mediaPlaybackRequiresUserGesture = false
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            if (desktopUserAgent) {
-                                userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            if (!isWebActive) {
+                // Native Compose Media Browser Hub (zero WebView overhead on startup)
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, ElectricCyan.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("Media Web Browser & Stream Sniffer", style = MaterialTheme.typography.titleLarge)
+                                Text(
+                                    text = "Enter any URL in the address bar above, or open a web player below to automatically detect HLS (.m3u8), DASH (.mpd), MP4, and subtitle (.vtt/.srt) streams for casting.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { onNavigateUrl("https://hlsjs.video-dev.org/demo/") },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan),
+                                        modifier = Modifier.testTag("open_hls_portal_button")
+                                    ) {
+                                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Open HLS Web Player", color = MaterialTheme.colorScheme.onPrimary)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            videoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                            )
+                                        }
+                                    ) {
+                                        Text("Cast Local File")
+                                    }
+                                }
                             }
                         }
-                        addJavascriptInterface(
-                            object {
-                                @JavascriptInterface
-                                fun onMediaUrlsFound(jsonArrayStr: String) {
-                                    runCatching {
-                                        val arr = JSONArray(jsonArrayStr)
-                                        for (i in 0 until arr.length()) {
-                                            val item = arr.getJSONObject(i)
-                                            val mediaUrl = item.optString("url")
-                                            val mime = item.optString("type")
-                                            NetworkUtils.classifyStreamUrl(mediaUrl, mime, currentUrl)?.let {
-                                                onStreamDetected(it)
+                    }
+
+                    item {
+                        Text("Saved Streams & Web Portals", style = MaterialTheme.typography.titleMedium)
+                    }
+
+                    items(bookmarks, key = { it.id }) { bm ->
+                        val directStream = NetworkUtils.classifyStreamUrl(bm.url)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                                .clickable {
+                                    if (directStream != null) {
+                                        onStreamDetected(directStream.copy(title = bm.title))
+                                        onCastStream(directStream.copy(title = bm.title))
+                                    } else {
+                                        onNavigateUrl(bm.url)
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    color = ElectricCyan.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = bm.category,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ElectricCyan,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(bm.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(bm.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Icon(
+                                    imageVector = if (directStream != null) Icons.Rounded.Cast else Icons.Rounded.OpenInBrowser,
+                                    contentDescription = "Open or cast",
+                                    tint = ElectricCyan
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Embedded WebView Media Browser with Real-Time Network & DOM Stream Sniffer
+                DisposableEffect(Unit) {
+                    onDispose {
+                        webViewRef?.apply {
+                            stopLoading()
+                            onPause()
+                            destroy()
+                        }
+                        webViewRef = null
+                    }
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                mediaPlaybackRequiresUserGesture = false
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    safeBrowsingEnabled = false
+                                }
+                                if (desktopUserAgent) {
+                                    userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                                }
+                            }
+                            addJavascriptInterface(
+                                object {
+                                    @JavascriptInterface
+                                    fun onMediaUrlsFound(jsonArrayStr: String) {
+                                        runCatching {
+                                            val arr = JSONArray(jsonArrayStr)
+                                            for (i in 0 until arr.length()) {
+                                                val item = arr.getJSONObject(i)
+                                                val mediaUrl = item.optString("url")
+                                                val mime = item.optString("type")
+                                                NetworkUtils.classifyStreamUrl(mediaUrl, mime, pageUrlHolder.current)?.let {
+                                                    onStreamDetected(it)
+                                                }
                                             }
                                         }
                                     }
+                                },
+                                "BeamCastSniffer"
+                            )
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    pageProgress = newProgress
                                 }
-                            },
-                            "BeamCastSniffer"
-                        )
 
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                pageProgress = newProgress
-                            }
-
-                            override fun onReceivedTitle(view: WebView?, title: String?) {
-                                if (!title.isNullOrBlank()) pageTitle = title
-                            }
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                if (!url.isNullOrBlank()) {
-                                    urlInput = url
-                                    NetworkUtils.classifyStreamUrl(url, pageUrl = url)?.let(onStreamDetected)
+                                override fun onReceivedTitle(view: WebView?, title: String?) {
+                                    if (!title.isNullOrBlank()) pageTitle = title
                                 }
                             }
 
-                            override fun shouldInterceptRequest(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): WebResourceResponse? {
-                                val reqUrl = request?.url?.toString().orEmpty()
-                                val accept = request?.requestHeaders?.get("Accept")
-                                NetworkUtils.classifyStreamUrl(reqUrl, accept, urlInput)?.let {
-                                    onStreamDetected(it)
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    if (!url.isNullOrBlank() && !url.startsWith("data:")) {
+                                        pageUrlHolder.current = url
+                                        urlInput = url
+                                        NetworkUtils.classifyStreamUrl(url, pageUrl = url)?.let(onStreamDetected)
+                                    }
+                                    canGoBack = view?.canGoBack() == true
                                 }
-                                return super.shouldInterceptRequest(view, request)
-                            }
 
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                val jsScan = """
-                                    (function() {
-                                      try {
-                                        var out = [];
-                                        document.querySelectorAll('video, source, track').forEach(function(el) {
-                                          var src = el.currentSrc || el.src;
-                                          if (src && src.startsWith('http')) {
-                                            out.push({ url: src, type: el.type || '' });
-                                          }
-                                        });
-                                        if (out.length > 0 && window.BeamCastSniffer) {
-                                          window.BeamCastSniffer.onMediaUrlsFound(JSON.stringify(out));
-                                        }
-                                      } catch(e) {}
-                                    })();
-                                """.trimIndent()
-                                view?.evaluateJavascript(jsScan, null)
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    val reqUrl = request?.url?.toString().orEmpty()
+                                    val accept = request?.requestHeaders?.get("Accept")
+                                    NetworkUtils.classifyStreamUrl(reqUrl, accept, pageUrlHolder.current)?.let {
+                                        onStreamDetected(it)
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        val failedUrl = request.url?.toString().orEmpty()
+                                        val fallbackHtml = """
+                                            <html><body style="background:#0B0E14;color:#F1F5F9;font-family:sans-serif;padding:32px;text-align:center;">
+                                            <h2 style="color:#38BDF8;">Unable to load page</h2>
+                                            <p style="color:#94A3B8;">$failedUrl</p>
+                                            <p style="color:#94A3B8;font-size:14px;">Check network connectivity or tap Home to cast a stream directly.</p>
+                                            </body></html>
+                                        """.trimIndent()
+                                        view?.loadDataWithBaseURL(null, fallbackHtml, "text/html", "utf-8", null)
+                                    }
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    canGoBack = view?.canGoBack() == true
+                                    val jsScan = """
+                                        (function() {
+                                          try {
+                                            var out = [];
+                                            document.querySelectorAll('video, source, track').forEach(function(el) {
+                                              var src = el.currentSrc || el.src;
+                                              if (src && src.startsWith('http')) {
+                                                out.push({ url: src, type: el.type || '' });
+                                              }
+                                            });
+                                            if (out.length > 0 && window.BeamCastSniffer) {
+                                              window.BeamCastSniffer.onMediaUrlsFound(JSON.stringify(out));
+                                            }
+                                          } catch(e) {}
+                                        })();
+                                    """.trimIndent()
+                                    view?.evaluateJavascript(jsScan, null)
+                                }
+                            }
+                            lastRequestedUrl = currentUrl
+                            loadUrl(currentUrl)
+                            webViewRef = this
+                        }
+                    },
+                    update = { view ->
+                        if (lastRequestedUrl != currentUrl && currentUrl.startsWith("http")) {
+                            lastRequestedUrl = currentUrl
+                            val isDirectMedia = NetworkUtils.classifyStreamUrl(currentUrl) != null
+                            if (!isDirectMedia) {
+                                view.loadUrl(currentUrl)
                             }
                         }
-                        loadUrl(currentUrl)
-                        webViewRef = this
-                    }
-                },
-                update = { view ->
-                    if (view.url != currentUrl && currentUrl.startsWith("http")) {
-                        val isDirectMedia = NetworkUtils.classifyStreamUrl(currentUrl) != null
-                        if (!isDirectMedia) {
-                            view.loadUrl(currentUrl)
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            }
         }
 
         // Floating Stream Sniffer FAB

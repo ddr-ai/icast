@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.local.CastHistoryEntity
 import com.example.data.model.DeveloperConfig
+import com.example.data.model.GitHubActionsRunInfo
 import com.example.data.model.NetworkDiagnostics
 import com.example.network.NetworkUtils
 import com.example.ui.ReleaseUiState
@@ -71,6 +72,7 @@ fun SettingsScreen(
     config: DeveloperConfig,
     diagnostics: NetworkDiagnostics,
     releaseState: ReleaseUiState,
+    workflowRuns: List<GitHubActionsRunInfo>,
     altStoreJson: String,
     castHistory: List<CastHistoryEntity>,
     onUpdateConfig: ((DeveloperConfig) -> DeveloperConfig) -> Unit,
@@ -331,13 +333,23 @@ fun SettingsScreen(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                            IconButton(
-                                                onClick = {
-                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(asset.downloadUrl))
-                                                    context.startActivity(intent)
+                                            Row {
+                                                IconButton(
+                                                    onClick = {
+                                                        clipboard.setText(AnnotatedString(asset.downloadUrl))
+                                                        onShowMessage("Copied ${asset.name} link")
+                                                    }
+                                                ) {
+                                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy asset URL", modifier = Modifier.size(18.dp))
                                                 }
-                                            ) {
-                                                Icon(Icons.Rounded.Download, contentDescription = "Open asset in browser", tint = ElectricCyan)
+                                                IconButton(
+                                                    onClick = {
+                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(asset.downloadUrl))
+                                                        context.startActivity(intent)
+                                                    }
+                                                ) {
+                                                    Icon(Icons.Rounded.Download, contentDescription = "Download asset in browser", tint = ElectricCyan)
+                                                }
                                             }
                                         }
                                     }
@@ -357,17 +369,58 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                if (workflowRuns.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("GitHub Actions IPA Builds", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
+                    workflowRuns.take(3).forEach { run ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.background,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = run.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${run.headBranch} • ${run.conclusion}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (run.conclusion.equals("success", true)) SignalEmerald else BroadcastAmber
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(run.htmlUrl)))
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open workflow run", tint = ElectricCyan)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
         // AltStore Companion Source Manifest
         item {
             SettingsCard(
-                title = "AltStore Companion Source Feed",
+                title = "iOS IPA CI & AltStore Sideload Feed",
                 icon = Icons.Rounded.Code
             ) {
                 Text(
-                    text = "Serves an AltStore-compatible source.json manifest on your LAN linked to your GitHub Release IPA feed for iOS companion sideloading.",
+                    text = "Includes .github/workflows/build-ios-ipa.yml to build an unsigned .ipa on macos-latest and publish it to GitHub Releases. Download the .ipa or add this live LAN altstore.json source URL to sideload via AltStore.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

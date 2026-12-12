@@ -14,6 +14,7 @@ import com.example.data.model.CastDevice
 import com.example.data.model.CastProtocol
 import com.example.data.model.DetectedStream
 import com.example.data.model.DeveloperConfig
+import com.example.data.model.GitHubActionsRunInfo
 import com.example.data.model.GitHubReleaseInfo
 import com.example.data.model.MediaStreamKind
 import com.example.data.model.NetworkDiagnostics
@@ -84,7 +85,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = emptyList()
     )
 
-    private val _browserUrl = MutableStateFlow("https://hlsjs.video-dev.org/demo/")
+    private val _browserUrl = MutableStateFlow("beamcast://home")
     val browserUrl: StateFlow<String> = _browserUrl.asStateFlow()
 
     private val _detectedStreams = MutableStateFlow<List<DetectedStream>>(emptyList())
@@ -183,6 +184,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _releaseState = MutableStateFlow<ReleaseUiState>(ReleaseUiState.Idle)
     val releaseState: StateFlow<ReleaseUiState> = _releaseState.asStateFlow()
+
+    private val _workflowRuns = MutableStateFlow<List<GitHubActionsRunInfo>>(emptyList())
+    val workflowRuns: StateFlow<List<GitHubActionsRunInfo>> = _workflowRuns.asStateFlow()
 
     private val _altStoreJson = MutableStateFlow("")
     val altStoreJson: StateFlow<String> = _altStoreJson.asStateFlow()
@@ -322,11 +326,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigateBrowser(rawInput: String) {
         val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || trimmed == "beamcast://home") {
+            _browserUrl.value = "beamcast://home"
+            return
+        }
         val normalized = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             trimmed
-        } else {
+        } else if (trimmed.contains(".") && !trimmed.contains(" ")) {
             "https://$trimmed"
+        } else {
+            "https://duckduckgo.com/?q=${URLEncoder.encode(trimmed, "UTF-8")}"
         }
         _browserUrl.value = normalized
 
@@ -640,6 +649,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val repo = config.value.githubOwnerRepo
         _releaseState.value = ReleaseUiState.Loading
         viewModelScope.launch {
+            gitHubRepo.fetchWorkflowRuns(repo)
+                .onSuccess { runs -> _workflowRuns.value = runs }
             gitHubRepo.fetchLatestRelease(repo)
                 .onSuccess { release ->
                     _releaseState.value = ReleaseUiState.Success(release)

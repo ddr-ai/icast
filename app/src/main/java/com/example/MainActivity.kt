@@ -110,6 +110,7 @@ fun BeamCastApp(
     val subtitleCues by viewModel.subtitleCues.collectAsStateWithLifecycle()
     val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
     val releaseState by viewModel.releaseState.collectAsStateWithLifecycle()
+    val workflowRuns by viewModel.workflowRuns.collectAsStateWithLifecycle()
     val altStoreJson by viewModel.altStoreJson.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
 
@@ -303,6 +304,7 @@ fun BeamCastApp(
                                         config = config,
                                         diagnostics = diagnostics,
                                         releaseState = releaseState,
+                                        workflowRuns = workflowRuns,
                                         altStoreJson = altStoreJson,
                                         castHistory = castHistory,
                                         onUpdateConfig = viewModel::updateDeveloperConfig,

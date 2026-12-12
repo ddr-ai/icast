@@ -1,6 +1,7 @@
 package com.example.network
 
 import com.example.data.model.DeveloperConfig
+import com.example.data.model.GitHubActionsRunInfo
 import com.example.data.model.GitHubReleaseInfo
 import com.example.data.model.ReleaseAsset
 import com.squareup.moshi.Json
@@ -33,6 +34,22 @@ data class GitHubReleaseDto(
     val assets: List<GitHubAssetDto> = emptyList()
 )
 
+@JsonClass(generateAdapter = true)
+data class GitHubWorkflowRunDto(
+    val id: Long = 0L,
+    val name: String? = null,
+    val status: String = "",
+    val conclusion: String? = null,
+    @Json(name = "head_branch") val headBranch: String? = null,
+    @Json(name = "created_at") val createdAt: String? = null,
+    @Json(name = "html_url") val htmlUrl: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubWorkflowRunsResponseDto(
+    @Json(name = "workflow_runs") val workflowRuns: List<GitHubWorkflowRunDto> = emptyList()
+)
+
 interface GitHubApi {
     @GET("repos/{owner}/{repo}/releases/latest")
     suspend fun getLatestRelease(
@@ -47,6 +64,13 @@ interface GitHubApi {
         @Path("repo") repo: String,
         @Header("Accept") accept: String = "application/vnd.github+json"
     ): List<GitHubReleaseDto>
+
+    @GET("repos/{owner}/{repo}/actions/runs?per_page=5")
+    suspend fun getWorkflowRuns(
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Header("Accept") accept: String = "application/vnd.github+json"
+    ): GitHubWorkflowRunsResponseDto
 }
 
 class GitHubReleaseRepository {
@@ -91,6 +115,27 @@ class GitHubReleaseRepository {
                     )
                 }
             )
+        }
+    }
+
+    suspend fun fetchWorkflowRuns(ownerRepo: String): Result<List<GitHubActionsRunInfo>> {
+        return runCatching {
+            val parts = ownerRepo.trim().split("/")
+            require(parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                "Enter repository in owner/repo format"
+            }
+            val resp = api.getWorkflowRuns(parts[0], parts[1])
+            resp.workflowRuns.map { run ->
+                GitHubActionsRunInfo(
+                    id = run.id,
+                    name = run.name?.takeIf { it.isNotBlank() } ?: "Workflow #${run.id}",
+                    status = run.status,
+                    conclusion = run.conclusion ?: run.status,
+                    headBranch = run.headBranch ?: "main",
+                    createdAt = run.createdAt ?: "",
+                    htmlUrl = run.htmlUrl
+                )
+            }
         }
     }
 

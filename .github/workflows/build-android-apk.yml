@@ -1,0 +1,90 @@
+name: Build Android TV Sideload APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Git tag for GitHub Release (leave blank to use android-v1.0.<run_number>)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "android-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    name: Build Sideloadable APK for Google TV & Android
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare signing keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=BeamCast Debug,O=BeamCast,C=US"
+          fi
+          touch .env
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF_NAME}"
+            else
+              TAG="android-v1.0.${{ github.run_number }}"
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Build universal sideload APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk BeamCast-google-tv-sideload.apk
+          sha256sum BeamCast-google-tv-sideload.apk
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BeamCast-google-tv-sideload-apk
+          path: BeamCast-google-tv-sideload.apk
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "BeamCast Android / Google TV ${{ steps.meta.outputs.tag }}"
+          body: |
+            Direct sideload APK for **Chromecast with Google TV** and Android devices (no Play Store required).
+
+            ### Install on Chromecast with Google TV
+            1. Enable **Developer options** (*Settings > System > About > Android TV OS build* x7).
+            2. Install via **ADB** (`adb connect <TV_IP>:5555 && adb install -r BeamCast-google-tv-sideload.apk`) or download directly in the **Downloader** TV app.
+          files: |
+            BeamCast-google-tv-sideload.apk

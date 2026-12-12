@@ -22,6 +22,8 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -231,6 +233,17 @@ class LocalReceiverServer(
                     val json = gitHubRepo.buildAltStoreSourceJson(currentConfig, latestRelease)
                     writeHttpResponse(output, 200, "application/json", json.toByteArray(StandardCharsets.UTF_8))
                 }
+                path == "/install" -> {
+                    val html = buildTvInstallHtml(
+                        receiverName = currentConfig.receiverName,
+                        hostIp = NetworkUtils.getLocalIpv4Address(),
+                        port = _boundPort.value
+                    )
+                    writeHttpResponse(output, 200, "text/html; charset=utf-8", html.toByteArray(StandardCharsets.UTF_8))
+                }
+                path == "/beamcast-tv.apk" -> {
+                    serveInstalledApk(headers["range"], headOnly = (method == "HEAD"), output = output)
+                }
                 path.startsWith("/local-media/") -> {
                     val mediaId = path.removePrefix("/local-media/")
                     val uri = localMediaMap[mediaId]
@@ -435,6 +448,65 @@ class LocalReceiverServer(
                 }
                 output.write(header.toByteArray(StandardCharsets.US_ASCII))
                 stream.copyTo(output, 16384)
+            }
+        }
+    }
+
+    private fun serveInstalledApk(rangeHeader: String?, headOnly: Boolean, output: OutputStream) {
+        val sourcePath = runCatching { context.applicationInfo?.sourceDir }.getOrNull()
+        val apkFile = sourcePath?.let(::File)
+        if (apkFile == null || !apkFile.exists() || !apkFile.canRead()) {
+            writeHttpResponse(output, 404, "text/plain", "APK package unavailable".toByteArray())
+            return
+        }
+
+        val totalLen = apkFile.length()
+        val mime = "application/vnd.android.package-archive"
+        val disposition = "attachment; filename=\"BeamCast-tv.apk\""
+
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLen > 0) {
+            val range = rangeHeader.removePrefix("bytes=").split("-")
+            val start = (range.getOrNull(0)?.toLongOrNull() ?: 0L).coerceIn(0L, totalLen - 1)
+            val end = (range.getOrNull(1)?.toLongOrNull() ?: (totalLen - 1)).coerceIn(start, totalLen - 1)
+            val chunkLen = (end - start + 1).coerceAtLeast(0L)
+
+            val header = buildString {
+                append("HTTP/1.1 206 Partial Content\r\n")
+                append("Content-Type: $mime\r\n")
+                append("Content-Disposition: $disposition\r\n")
+                append("Content-Length: $chunkLen\r\n")
+                append("Content-Range: bytes $start-$end/$totalLen\r\n")
+                append("Accept-Ranges: bytes\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(header.toByteArray(StandardCharsets.US_ASCII))
+            if (!headOnly) {
+                FileInputStream(apkFile).use { stream ->
+                    var skipped = 0L
+                    while (skipped < start) {
+                        val s = stream.skip(start - skipped)
+                        if (s <= 0) break
+                        skipped += s
+                    }
+                    copyBounded(stream, output, chunkLen)
+                }
+            }
+        } else {
+            val header = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Content-Type: $mime\r\n")
+                append("Content-Disposition: $disposition\r\n")
+                append("Content-Length: $totalLen\r\n")
+                append("Accept-Ranges: bytes\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(header.toByteArray(StandardCharsets.US_ASCII))
+            if (!headOnly) {
+                FileInputStream(apkFile).use { stream ->
+                    stream.copyTo(output, 16384)
+                }
             }
         }
     }
@@ -695,6 +767,52 @@ class LocalReceiverServer(
 
         fun close() {
             runCatching { socket.close() }
+        }
+    }
+
+    companion object {
+        fun buildTvInstallHtml(receiverName: String, hostIp: String, port: Int): String {
+            val apkUrl = "http://$hostIp:$port/beamcast-tv.apk"
+            val receiverUrl = "http://$hostIp:$port/receiver"
+            return """
+                <!DOCTYPE html>
+                <html lang="en">
+                <head>
+                  <meta charset="UTF-8" />
+                  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+                  <title>Install $receiverName on Google TV</title>
+                  <style>
+                    * { box-sizing: border-box; margin: 0; padding: 0; }
+                    body { background: #0B0E14; color: #F1F5F9; font-family: system-ui, -apple-system, sans-serif; padding: 32px 20px; display: flex; justify-content: center; }
+                    .card { max-width: 720px; width: 100%; background: #131822; border: 1px solid #2B374D; border-radius: 20px; padding: 28px; }
+                    .badge { display: inline-block; padding: 6px 12px; border-radius: 999px; background: rgba(56,189,248,0.16); color: #38BDF8; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; margin-bottom: 14px; }
+                    h1 { font-size: 28px; margin-bottom: 10px; }
+                    p { color: #94A3B8; font-size: 15px; line-height: 1.55; margin-bottom: 18px; }
+                    .btn { display: inline-block; background: #38BDF8; color: #0B0E14; font-weight: 700; text-decoration: none; padding: 14px 22px; border-radius: 12px; margin-right: 12px; margin-bottom: 12px; }
+                    .btn-secondary { display: inline-block; background: #1D2535; color: #F1F5F9; border: 1px solid #2B374D; font-weight: 600; text-decoration: none; padding: 14px 20px; border-radius: 12px; margin-bottom: 12px; }
+                    .steps { margin-top: 18px; background: #0B0E14; border: 1px solid #232D40; border-radius: 14px; padding: 18px; }
+                    .steps li { margin-left: 20px; margin-bottom: 10px; color: #CBD5E1; font-size: 14px; line-height: 1.5; }
+                    code { background: #1D2535; color: #38BDF8; padding: 2px 6px; border-radius: 6px; font-family: monospace; }
+                  </style>
+                </head>
+                <body>
+                  <div class="card">
+                    <div class="badge">CHROMECAST WITH GOOGLE TV SIDELOAD</div>
+                    <h1>Install BeamCast TV Receiver</h1>
+                    <p>Download the BeamCast Android TV APK directly over your local Wi-Fi network without Google Play Store.</p>
+                    <a class="btn" href="/beamcast-tv.apk">Download BeamCast-tv.apk</a>
+                    <a class="btn-secondary" href="/receiver">Open Instant Web Receiver</a>
+                    <div class="steps">
+                      <ol>
+                        <li>On Chromecast with Google TV, open <strong>Settings &gt; System &gt; About</strong> and click <strong>Android TV OS build</strong> 7 times to enable Developer Options.</li>
+                        <li>Enable <strong>Install unknown apps</strong> for your TV browser or the <em>Downloader</em> app, then download <code>$apkUrl</code>.</li>
+                        <li>Once installed, launch <strong>BeamCast</strong> from your Apps row and switch to <strong>TV Receiver</strong> mode (or connect via <code>$receiverUrl</code> without installing).</li>
+                      </ol>
+                    </div>
+                  </div>
+                </body>
+                </html>
+            """.trimIndent()
         }
     }
 }

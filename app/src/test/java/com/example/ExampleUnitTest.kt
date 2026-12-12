@@ -7,6 +7,7 @@ import com.example.data.model.MediaStreamKind
 import com.example.data.model.ReleaseAsset
 import com.example.network.DlnaSoapClient
 import com.example.network.GitHubReleaseRepository
+import com.example.network.LocalReceiverServer
 import com.example.network.NetworkUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -99,5 +100,17 @@ class ExampleUnitTest {
         assertTrue(json.contains("\"version\": \"2.1.0\""))
         assertTrue(json.contains("BeamCast.ipa"))
         assertTrue(json.contains("com.test.cast"))
+    }
+
+    @Test
+    fun `TV install HTML includes LAN APK download and receiver links`() {
+        val html = LocalReceiverServer.buildTvInstallHtml(
+            receiverName = "Living Room Google TV",
+            hostIp = "192.168.1.42",
+            port = 8080
+        )
+        assertTrue(html.contains("http://192.168.1.42:8080/beamcast-tv.apk"))
+        assertTrue(html.contains("http://192.168.1.42:8080/receiver"))
+        assertTrue(html.contains("Living Room Google TV"))
     }
 }

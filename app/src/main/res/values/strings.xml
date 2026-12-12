@@ -27,6 +27,9 @@
     <string name="web_receiver_title">Smart TV Web Receiver</string>
     <string name="web_receiver_subtitle">Open this URL on any Smart TV, Fire TV, Roku, or desktop browser on the same Wi-Fi</string>
     <string name="no_devices_found">No receivers discovered yet. Start a scan or open the Web Receiver URL on your TV.</string>
+    <string name="google_tv_sideload_title">Install on Chromecast with Google TV</string>
+    <string name="google_tv_no_play_store_badge">No Play Store</string>
+    <string name="google_tv_sideload_summary">Host this APK over Wi-Fi so your Google TV can download and install BeamCast Receiver directly, or sideload via ADB / GitHub Actions.</string>
 
     <!-- Remote & Playback -->
     <string name="remote_controls">Remote Playback</string>

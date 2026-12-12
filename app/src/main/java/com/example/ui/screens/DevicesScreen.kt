@@ -75,6 +75,7 @@ import com.example.R
 import com.example.data.model.CastDevice
 import com.example.data.model.CastProtocol
 import com.example.data.model.NetworkDiagnostics
+import com.example.ui.components.GoogleTvSideloadCard
 import com.example.ui.theme.BroadcastAmber
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.SignalEmerald
@@ -283,6 +284,14 @@ fun DevicesScreen(
                     }
                 }
             }
+        }
+
+        // Install on Chromecast with Google TV (Direct Sideload)
+        item {
+            GoogleTvSideloadCard(
+                diagnostics = diagnostics,
+                onShowMessage = onShowMessage
+            )
         }
 
         // Protocol Filter Chips
