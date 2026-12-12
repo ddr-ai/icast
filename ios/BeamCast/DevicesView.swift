@@ -94,7 +94,7 @@ struct DevicesView: View {
                             Image(systemName: "plus")
                         }
                         Button {
-                            store.startDiscovery()
+                            store.startDiscovery(manualTrigger: true)
                         } label: {
                             Image(systemName: store.isScanning ? "antenna.radiowaves.left.and.right" : "arrow.clockwise")
                         }

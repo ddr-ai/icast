@@ -42,6 +42,11 @@ struct SettingsView: View {
                         set: { val in store.updateConfig { $0.receiverPort = val } }
                     ), in: 1024...65535)
 
+                    Toggle("Auto-connect Android TV Receiver on LAN", isOn: Binding(
+                        get: { store.config.autoConnectReceiver },
+                        set: { val in store.updateConfig { $0.autoConnectReceiver = val } }
+                    ))
+
                     Toggle("Desktop Browser User-Agent", isOn: Binding(
                         get: { store.config.desktopUserAgent },
                         set: { val in store.updateConfig { $0.desktopUserAgent = val } }

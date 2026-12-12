@@ -4,23 +4,29 @@ import Combine
 import Foundation
 import Network
 import SwiftUI
+import WebKit
 
 @MainActor
 final class BeamCastStore: ObservableObject {
-    @Published var browserUrlString: String = "https://demo.unified-streaming.com"
-    @Published var pendingLoadUrl: String? = nil
-    @Published var isLoadingPage: Bool = false
-    @Published var pageTitle: String = "Media Browser"
-    @Published var detectedStreams: [DetectedStream] = StreamClassifier.sampleStreams
+    // Persistent Multi-Tab Browser State
+    @Published var tabs: [BrowserTab] = []
+    @Published var activeTabId: UUID
+    @Published var bookmarks: [BookmarkItem] = []
+    @Published var history: [HistoryEntry] = []
+
+    // Detected Media Streams (strictly real streams detected during browsing/input)
+    @Published var detectedStreams: [DetectedStream] = []
     @Published var activeSubtitleUrl: String? = nil
 
+    // Receiver Discovery & Casting State
     @Published var discoveredDevices: [CastDevice] = []
     @Published var selectedDevice: CastDevice? = nil
     @Published var isScanning: Bool = false
+    @Published var showQuickDiscoverySheet: Bool = false
 
+    // Playback & Settings
     @Published var playback: PlaybackStatus = PlaybackStatus()
     @Published var config: DeveloperConfig = DeveloperConfig()
-
     @Published var latestRelease: GitHubReleaseDTO? = nil
     @Published var isCheckingRelease: Bool = false
     @Published var releaseError: String? = nil
@@ -33,17 +39,42 @@ final class BeamCastStore: ObservableObject {
         return p
     }()
 
+    // Persistent live WKWebView pool keyed by tab ID so open websites stay active until closed
+    private var webViews: [UUID: WKWebView] = [:]
+    private var webCoordinators: [UUID: TabWebCoordinator] = [:]
+
     private var browsers: [NWBrowser] = []
     private var webSocketTask: URLSessionWebSocketTask?
     private var timeObserver: Any?
-    private let configDefaultsKey = "beamcast_ios_developer_config_v1"
+    private var userManuallyDisconnected: Bool = false
+
+    private let configDefaultsKey = "beamcast_ios_developer_config_v2"
+    private let tabsDefaultsKey = "beamcast_ios_tabs_v1"
+    private let activeTabDefaultsKey = "beamcast_ios_active_tab_v1"
+    private let bookmarksDefaultsKey = "beamcast_ios_bookmarks_v1"
+    private let historyDefaultsKey = "beamcast_ios_history_v1"
 
     init() {
+        let defaultTab = BrowserTab()
+        self.tabs = [defaultTab]
+        self.activeTabId = defaultTab.id
+
         loadConfig()
+        loadBrowserState()
+
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         observeLocalPlayer()
         startDiscovery()
+    }
+
+    var activeTab: BrowserTab {
+        tabs.first(where: { $0.id == activeTabId }) ?? tabs.first ?? BrowserTab()
+    }
+
+    var isCurrentPageBookmarked: Bool {
+        guard let currentUrl = activeTab.urlString, !currentUrl.isEmpty else { return false }
+        return bookmarks.contains(where: { $0.urlString == currentUrl })
     }
 
     func showToast(_ message: String) {
@@ -55,6 +86,8 @@ final class BeamCastStore: ObservableObject {
             }
         }
     }
+
+    // MARK: - Persistence
 
     func updateConfig(_ mutate: (inout DeveloperConfig) -> Void) {
         mutate(&config)
@@ -70,31 +103,303 @@ final class BeamCastStore: ObservableObject {
         }
     }
 
-    func navigateBrowser(to rawInput: String) {
-        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let normalized = (trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"))
-            ? trimmed
-            : "https://\(trimmed)"
-        browserUrlString = normalized
-        pendingLoadUrl = normalized
-        if let direct = StreamClassifier.classify(urlString: normalized, titleHint: pageTitle) {
-            recordDetectedStream(direct)
+    private func loadBrowserState() {
+        if let data = UserDefaults.standard.data(forKey: tabsDefaultsKey),
+           let decodedTabs = try? JSONDecoder().decode([BrowserTab].self, from: data),
+           !decodedTabs.isEmpty {
+            tabs = decodedTabs.map {
+                var copy = $0
+                copy.isLoading = false
+                return copy
+            }
+            if let savedActive = UserDefaults.standard.string(forKey: activeTabDefaultsKey),
+               let activeUuid = UUID(uuidString: savedActive),
+               tabs.contains(where: { $0.id == activeUuid }) {
+                activeTabId = activeUuid
+            } else {
+                activeTabId = tabs[0].id
+            }
+        }
+
+        if let data = UserDefaults.standard.data(forKey: bookmarksDefaultsKey),
+           let decodedBookmarks = try? JSONDecoder().decode([BookmarkItem].self, from: data) {
+            bookmarks = decodedBookmarks
+        }
+
+        if let data = UserDefaults.standard.data(forKey: historyDefaultsKey),
+           let decodedHistory = try? JSONDecoder().decode([HistoryEntry].self, from: data) {
+            history = decodedHistory
         }
     }
+
+    private func saveTabs() {
+        if let encoded = try? JSONEncoder().encode(tabs) {
+            UserDefaults.standard.set(encoded, forKey: tabsDefaultsKey)
+        }
+        UserDefaults.standard.set(activeTabId.uuidString, forKey: activeTabDefaultsKey)
+    }
+
+    private func saveBookmarks() {
+        if let encoded = try? JSONEncoder().encode(bookmarks) {
+            UserDefaults.standard.set(encoded, forKey: bookmarksDefaultsKey)
+        }
+    }
+
+    private func saveHistory() {
+        if let encoded = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(encoded, forKey: historyDefaultsKey)
+        }
+    }
+
+    // MARK: - Multi-Tab Management & Persistent WebViews
+
+    func createNewTab(urlString: String? = nil) {
+        let resolvedUrl = urlString.flatMap { StreamClassifier.resolveInputToUrl($0)?.absoluteString }
+        let tab = BrowserTab(
+            title: resolvedUrl ?? "New Tab",
+            urlString: resolvedUrl
+        )
+        tabs.append(tab)
+        activeTabId = tab.id
+        saveTabs()
+        if let target = resolvedUrl, let url = URL(string: target) {
+            getOrCreateWebView(for: tab.id).load(URLRequest(url: url))
+        }
+    }
+
+    func switchToTab(_ tabId: UUID) {
+        guard tabs.contains(where: { $0.id == tabId }) else { return }
+        activeTabId = tabId
+        saveTabs()
+    }
+
+    func closeTab(_ tabId: UUID) {
+        destroyWebView(for: tabId)
+        tabs.removeAll(where: { $0.id == tabId })
+        if tabs.isEmpty {
+            let fresh = BrowserTab()
+            tabs = [fresh]
+            activeTabId = fresh.id
+        } else if !tabs.contains(where: { $0.id == activeTabId }) {
+            activeTabId = tabs.last!.id
+        }
+        saveTabs()
+    }
+
+    func navigateActiveTab(to rawInput: String) {
+        guard let url = StreamClassifier.resolveInputToUrl(rawInput) else { return }
+        let urlString = url.absoluteString
+
+        if let direct = StreamClassifier.classify(urlString: urlString, titleHint: nil) {
+            recordDetectedStream(direct)
+        }
+
+        updateTab(activeTabId) { tab in
+            tab.urlString = urlString
+            tab.title = url.host ?? urlString
+            tab.isLoading = true
+        }
+        getOrCreateWebView(for: activeTabId).load(URLRequest(url: url))
+    }
+
+    func goBackActiveTab() {
+        let wv = webViews[activeTabId]
+        if wv?.canGoBack == true {
+            wv?.goBack()
+        }
+    }
+
+    func goForwardActiveTab() {
+        let wv = webViews[activeTabId]
+        if wv?.canGoForward == true {
+            wv?.goForward()
+        }
+    }
+
+    func reloadOrStopActiveTab() {
+        guard let wv = webViews[activeTabId] else { return }
+        if wv.isLoading {
+            wv.stopLoading()
+            updateTab(activeTabId) { $0.isLoading = false }
+        } else {
+            wv.reload()
+        }
+    }
+
+    func getOrCreateWebView(for tabId: UUID) -> WKWebView {
+        if let existing = webViews[tabId] {
+            return existing
+        }
+
+        let contentController = WKUserContentController()
+        let coordinator = TabWebCoordinator(tabId: tabId, store: self)
+        contentController.add(coordinator, name: "beamcastStream")
+
+        let hookJs = """
+        (function() {
+          function report(u) {
+            if (!u || typeof u !== 'string') return;
+            if (/\\.(m3u8|mpd|mp4|mov|webm|vtt|srt)(\\?|$)/i.test(u)) {
+              window.webkit.messageHandlers.beamcastStream.postMessage(u);
+            }
+          }
+          function scanDom() {
+            document.querySelectorAll('video, source, track').forEach(function(el) {
+              report(el.currentSrc || el.src);
+            });
+          }
+          var origFetch = window.fetch;
+          window.fetch = function() {
+            try {
+              var arg = arguments[0];
+              report(typeof arg === 'string' ? arg : (arg && arg.url));
+            } catch (e) {}
+            return origFetch.apply(this, arguments);
+          };
+          setInterval(scanDom, 2000);
+        })();
+        """
+        let script = WKUserScript(source: hookJs, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        contentController.addUserScript(script)
+
+        let wkConfig = WKWebViewConfiguration()
+        wkConfig.userContentController = contentController
+        wkConfig.allowsInlineMediaPlayback = true
+        wkConfig.allowsAirPlayForMediaPlayback = true
+
+        let webView = WKWebView(frame: .zero, configuration: wkConfig)
+        webView.navigationDelegate = coordinator
+        webView.allowsBackForwardNavigationGestures = true
+        if config.desktopUserAgent {
+            webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+        }
+
+        webViews[tabId] = webView
+        webCoordinators[tabId] = coordinator
+
+        // Load persisted URL on first instantiation of this tab's WKWebView
+        if let tab = tabs.first(where: { $0.id == tabId }),
+           let urlStr = tab.urlString,
+           let url = URL(string: urlStr) {
+            webView.load(URLRequest(url: url))
+        }
+
+        return webView
+    }
+
+    private func destroyWebView(for tabId: UUID) {
+        if let wv = webViews.removeValue(forKey: tabId) {
+            wv.stopLoading()
+            wv.navigationDelegate = nil
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "beamcastStream")
+        }
+        webCoordinators.removeValue(forKey: tabId)
+    }
+
+    fileprivate func handleTabNavigationUpdate(
+        tabId: UUID,
+        urlString: String?,
+        title: String?,
+        isLoading: Bool,
+        canGoBack: Bool,
+        canGoForward: Bool,
+        didFinish: Bool
+    ) {
+        updateTab(tabId) { tab in
+            if let urlString, !urlString.isEmpty {
+                tab.urlString = urlString
+            }
+            if let title, !title.isEmpty {
+                tab.title = title
+            }
+            tab.isLoading = isLoading
+            tab.canGoBack = canGoBack
+            tab.canGoForward = canGoForward
+        }
+
+        if let urlString, !urlString.isEmpty {
+            if let detected = StreamClassifier.classify(urlString: urlString, titleHint: title) {
+                recordDetectedStream(detected)
+            }
+            if didFinish {
+                recordHistory(title: title ?? urlString, urlString: urlString)
+            }
+        }
+    }
+
+    private func updateTab(_ tabId: UUID, mutate: (inout BrowserTab) -> Void) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        mutate(&tabs[idx])
+        saveTabs()
+    }
+
+    // MARK: - Bookmarks & Persistent History
+
+    func toggleBookmarkForActiveTab() {
+        guard let urlStr = activeTab.urlString, !urlStr.isEmpty else { return }
+        if let idx = bookmarks.firstIndex(where: { $0.urlString == urlStr }) {
+            bookmarks.remove(at: idx)
+            showToast("Bookmark removed")
+        } else {
+            let item = BookmarkItem(
+                title: activeTab.title.isEmpty ? urlStr : activeTab.title,
+                urlString: urlStr
+            )
+            bookmarks.insert(item, at: 0)
+            showToast("Bookmark saved")
+        }
+        saveBookmarks()
+    }
+
+    func removeBookmark(_ id: UUID) {
+        bookmarks.removeAll(where: { $0.id == id })
+        saveBookmarks()
+    }
+
+    func recordHistory(title: String, urlString: String) {
+        guard urlString.hasPrefix("http://") || urlString.hasPrefix("https://") else { return }
+        if let latest = history.first, latest.urlString == urlString {
+            history[0].visitedAt = Date()
+            if !title.isEmpty { history[0].title = title }
+        } else {
+            history.insert(HistoryEntry(title: title.isEmpty ? urlString : title, urlString: urlString), at: 0)
+            if history.count > 200 {
+                history = Array(history.prefix(200))
+            }
+        }
+        saveHistory()
+    }
+
+    func deleteHistoryEntry(_ id: UUID) {
+        history.removeAll(where: { $0.id == id })
+        saveHistory()
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        saveHistory()
+        showToast("History cleared")
+    }
+
+    // MARK: - Stream Sniffer
 
     func recordDetectedStream(_ stream: DetectedStream) {
         if let idx = detectedStreams.firstIndex(where: { $0.url == stream.url }) {
             detectedStreams[idx] = stream
         } else {
             detectedStreams.insert(stream, at: 0)
-            if detectedStreams.count > 40 {
+            if detectedStreams.count > 50 {
                 detectedStreams.removeLast()
             }
         }
     }
 
-    func startDiscovery() {
+    // MARK: - Network Discovery & Auto-Connect Android TV Receiver
+
+    func startDiscovery(manualTrigger: Bool = false) {
+        if manualTrigger {
+            userManuallyDisconnected = false
+        }
         browsers.forEach { $0.cancel() }
         browsers.removeAll()
         isScanning = true
@@ -123,7 +428,7 @@ final class BeamCastStore: ObservableObject {
                                 host: hostGuess,
                                 port: defaultPort,
                                 protocolType: proto,
-                                subtitle: "\(proto.rawValue) • Bonjour"
+                                subtitle: "\(proto.rawValue) • Resolving…"
                             )
                             self.upsertDevice(device)
                             self.resolveServiceEndpoint(result.endpoint, baseDevice: device)
@@ -147,13 +452,17 @@ final class BeamCastStore: ObservableObject {
             if case .ready = state {
                 if let remote = connection.currentPath?.remoteEndpoint,
                    case let .hostPort(host, port) = remote {
-                    let hostString = "\(host)".components(separatedBy: "%").first ?? baseDevice.host
+                    let rawHost = "\(host)".components(separatedBy: "%").first ?? baseDevice.host
+                    let cleanHost = rawHost.contains(":") ? "[\(rawHost)]" : rawHost
+                    let resolvedPort = Int(port.rawValue)
                     Task { @MainActor [weak self] in
+                        guard let self else { return }
                         var resolved = baseDevice
-                        resolved.host = hostString
-                        resolved.port = Int(port.rawValue)
-                        resolved.subtitle = "\(baseDevice.protocolType.rawValue) • \(hostString):\(port.rawValue)"
-                        self?.upsertDevice(resolved)
+                        resolved.host = cleanHost
+                        resolved.port = resolvedPort
+                        resolved.subtitle = "\(baseDevice.protocolType.rawValue) • \(cleanHost):\(resolvedPort)"
+                        self.upsertDevice(resolved)
+                        self.attemptAutoConnectIfEligible(resolved)
                     }
                 }
                 connection.cancel()
@@ -162,6 +471,19 @@ final class BeamCastStore: ObservableObject {
             }
         }
         connection.start(queue: .global(qos: .utility))
+    }
+
+    private func attemptAutoConnectIfEligible(_ device: CastDevice) {
+        guard config.autoConnectReceiver,
+              !userManuallyDisconnected,
+              device.protocolType == .localReceiver else { return }
+
+        if selectedDevice == nil {
+            selectDevice(device, isAutoConnect: true)
+        } else if selectedDevice?.id == device.id && selectedDevice?.host != device.host {
+            // Update resolved IP and reconnect WebSocket seamlessly
+            selectDevice(device, isAutoConnect: true)
+        }
     }
 
     func addManualDevice(name: String, host: String, port: Int, protocolType: CastProtocol) {
@@ -187,13 +509,15 @@ final class BeamCastStore: ObservableObject {
         }
     }
 
-    func selectDevice(_ device: CastDevice) {
+    func selectDevice(_ device: CastDevice, isAutoConnect: Bool = false) {
+        userManuallyDisconnected = false
         selectedDevice = device
         connectWebSocketIfSupported(device)
-        showToast("Connected to \(device.name)")
+        showToast(isAutoConnect ? "Auto-connected to \(device.name)" : "Connected to \(device.name)")
     }
 
     func disconnectDevice() {
+        userManuallyDisconnected = true
         webSocketTask?.cancel(with: .normalClosure, reason: nil)
         webSocketTask = nil
         selectedDevice = nil
@@ -238,6 +562,8 @@ final class BeamCastStore: ObservableObject {
         }
     }
 
+    // MARK: - Cast & Playback Controls
+
     func castStream(_ stream: DetectedStream) {
         if stream.kind.isSubtitle {
             activeSubtitleUrl = stream.url
@@ -253,7 +579,6 @@ final class BeamCastStore: ObservableObject {
         playback.qualityLabel = stream.kind == .hls ? "Adaptive HLS" : stream.kind.rawValue
         playback.isPlaying = true
 
-        // Always load in native AVPlayer as well so AirPlay routing works immediately
         if let mediaUrl = URL(string: stream.url) {
             let item = AVPlayerItem(url: mediaUrl)
             player.replaceCurrentItem(with: item)
@@ -343,6 +668,8 @@ final class BeamCastStore: ObservableObject {
         }
     }
 
+    // MARK: - GitHub Releases & Universal Signer Manifest
+
     func checkGitHubReleases() async {
         let repo = config.githubOwnerRepo.trimmingCharacters(in: .whitespacesAndNewlines)
         guard repo.contains("/") else {
@@ -410,5 +737,105 @@ final class BeamCastStore: ObservableObject {
           ]
         }
         """
+    }
+}
+
+@MainActor
+private final class TabWebCoordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    let tabId: UUID
+    weak var store: BeamCastStore?
+
+    init(tabId: UUID, store: BeamCastStore) {
+        self.tabId = tabId
+        self.store = store
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "beamcastStream", let urlStr = message.body as? String {
+            Task { @MainActor [weak self] in
+                guard let self, let store = self.store else { return }
+                let hint = store.tabs.first(where: { $0.id == self.tabId })?.title
+                if let detected = StreamClassifier.classify(urlString: urlStr, titleHint: hint) {
+                    store.recordDetectedStream(detected)
+                }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        Task { @MainActor [weak self] in
+            guard let self, let store = self.store else { return }
+            store.handleTabNavigationUpdate(
+                tabId: self.tabId,
+                urlString: webView.url?.absoluteString,
+                title: webView.title,
+                isLoading: true,
+                canGoBack: webView.canGoBack,
+                canGoForward: webView.canGoForward,
+                didFinish: false
+            )
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Task { @MainActor [weak self] in
+            guard let self, let store = self.store else { return }
+            store.handleTabNavigationUpdate(
+                tabId: self.tabId,
+                urlString: webView.url?.absoluteString,
+                title: webView.title,
+                isLoading: false,
+                canGoBack: webView.canGoBack,
+                canGoForward: webView.canGoForward,
+                didFinish: true
+            )
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor [weak self] in
+            guard let self, let store = self.store else { return }
+            store.handleTabNavigationUpdate(
+                tabId: self.tabId,
+                urlString: webView.url?.absoluteString,
+                title: webView.title,
+                isLoading: false,
+                canGoBack: webView.canGoBack,
+                canGoForward: webView.canGoForward,
+                didFinish: false
+            )
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor [weak self] in
+            guard let self, let store = self.store else { return }
+            store.handleTabNavigationUpdate(
+                tabId: self.tabId,
+                urlString: webView.url?.absoluteString,
+                title: webView.title,
+                isLoading: false,
+                canGoBack: webView.canGoBack,
+                canGoForward: webView.canGoForward,
+                didFinish: false
+            )
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if let urlStr = navigationAction.request.url?.absoluteString {
+            Task { @MainActor [weak self] in
+                guard let self, let store = self.store else { return }
+                let hint = store.tabs.first(where: { $0.id == self.tabId })?.title
+                if let detected = StreamClassifier.classify(urlString: urlStr, titleHint: hint) {
+                    store.recordDetectedStream(detected)
+                }
+            }
+        }
+        decisionHandler(.allow)
     }
 }

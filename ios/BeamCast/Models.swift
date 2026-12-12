@@ -14,7 +14,7 @@ enum BeamCastTheme {
 }
 
 enum CastProtocol: String, CaseIterable, Codable, Identifiable {
-    case localReceiver = "BeamCast WS"
+    case localReceiver = "BeamCast TV"
     case chromecast = "Chromecast"
     case airPlay = "AirPlay"
     case upnpDlna = "UPnP / DLNA"
@@ -59,6 +59,63 @@ struct DetectedStream: Identifiable, Hashable {
     }
 }
 
+struct BrowserTab: Identifiable, Codable, Equatable {
+    let id: UUID
+    var title: String
+    var urlString: String?
+    var canGoBack: Bool
+    var canGoForward: Bool
+    var isLoading: Bool
+
+    init(
+        id: UUID = UUID(),
+        title: String = "New Tab",
+        urlString: String? = nil,
+        canGoBack: Bool = false,
+        canGoForward: Bool = false,
+        isLoading: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.urlString = urlString
+        self.canGoBack = canGoBack
+        self.canGoForward = canGoForward
+        self.isLoading = isLoading
+    }
+
+    var isHomeTab: Bool {
+        urlString == nil || urlString?.isEmpty == true
+    }
+}
+
+struct BookmarkItem: Identifiable, Codable, Equatable {
+    let id: UUID
+    var title: String
+    var urlString: String
+    var createdAt: Date
+
+    init(id: UUID = UUID(), title: String, urlString: String, createdAt: Date = Date()) {
+        self.id = id
+        self.title = title
+        self.urlString = urlString
+        self.createdAt = createdAt
+    }
+}
+
+struct HistoryEntry: Identifiable, Codable, Equatable {
+    let id: UUID
+    var title: String
+    var urlString: String
+    var visitedAt: Date
+
+    init(id: UUID = UUID(), title: String, urlString: String, visitedAt: Date = Date()) {
+        self.id = id
+        self.title = title
+        self.urlString = urlString
+        self.visitedAt = visitedAt
+    }
+}
+
 struct PlaybackStatus: Equatable {
     var title: String = "No Active Stream"
     var streamUrl: String = ""
@@ -79,7 +136,7 @@ struct DeveloperConfig: Codable, Equatable {
     var signerApp: String = "ESign / FlareStore"
     var provisioningNote: String = "Personal / Enterprise Cert (Re-sign on device)"
     var desktopUserAgent: Bool = true
-    var autoCastDetected: Bool = false
+    var autoConnectReceiver: Bool = true
 }
 
 struct GitHubAssetDTO: Codable, Identifiable {
@@ -143,23 +200,19 @@ enum StreamClassifier {
         )
     }
 
-    static let sampleStreams: [DetectedStream] = [
-        DetectedStream(
-            url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
-            title: "Big Buck Bunny (Adaptive HLS)",
-            kind: .hls
-        ),
-        DetectedStream(
-            url: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
-            title: "Sintel (1080p MP4)",
-            kind: .mp4
-        ),
-        DetectedStream(
-            url: "https://bitdash-a.akamaihd.net/content/sintel/subtitles/subtitles_en.vtt",
-            title: "Sintel English Subtitles (.vtt)",
-            kind: .subtitleVtt
-        )
-    ]
+    static func resolveInputToUrl(_ rawInput: String) -> URL? {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            return URL(string: trimmed)
+        }
+        if !trimmed.contains(" "), trimmed.contains("."), let url = URL(string: "https://\(trimmed)") {
+            return url
+        }
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+        return URL(string: "https://www.google.com/search?q=\(encoded)")
+    }
 }
 
 private extension String {
