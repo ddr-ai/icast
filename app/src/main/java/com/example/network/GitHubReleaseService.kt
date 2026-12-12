@@ -139,14 +139,20 @@ class GitHubReleaseRepository {
         }
     }
 
-    fun buildAltStoreSourceJson(config: DeveloperConfig, release: GitHubReleaseInfo?): String {
-        val version = release?.tagName?.removePrefix("v")?.ifBlank { "1.0.0" } ?: "1.0.0"
+    fun buildAltStoreSourceJson(config: DeveloperConfig, release: GitHubReleaseInfo?): String =
+        buildIpaRepoSourceJson(config, release)
+
+    fun buildIpaRepoSourceJson(config: DeveloperConfig, release: GitHubReleaseInfo?): String {
+        val version = release?.tagName
+            ?.removePrefix("ios-v")
+            ?.removePrefix("v")
+            ?.ifBlank { "1.0.0" } ?: "1.0.0"
         val ipaAsset = release?.assets?.firstOrNull { it.name.endsWith(".ipa", ignoreCase = true) }
         val downloadUrl = ipaAsset?.downloadUrl
             ?: "https://github.com/${config.githubOwnerRepo}/releases/latest"
         val size = ipaAsset?.sizeBytes?.takeIf { it > 0 } ?: 18432000L
         val date = release?.publishedAt?.take(10)?.ifBlank { "2026-12-12" } ?: "2026-12-12"
-        val notes = (release?.notes ?: "Adaptive bitrate web video casting companion release.")
+        val notes = (release?.notes ?: "Unsigned iOS IPA compatible with ESign, FlareStore, Feather, Scarlet, Sideloadly, and AltStore.")
             .replace("\"", "'")
             .replace("\n", "\\n")
             .take(280)
@@ -155,7 +161,7 @@ class GitHubReleaseRepository {
             {
               "name": "${config.altStoreSourceTitle}",
               "identifier": "${config.altStoreBundleId}.source",
-              "sourceURL": "http://${NetworkUtils.getLocalIpv4Address()}:${config.receiverPort}/altstore.json",
+              "sourceURL": "http://${NetworkUtils.getLocalIpv4Address()}:${config.receiverPort}/source.json",
               "apps": [
                 {
                   "name": "BeamCast Companion",

@@ -97,7 +97,7 @@ fun SettingsScreen(
         item {
             Text("Developer & Receiver Settings", style = MaterialTheme.typography.headlineMedium)
             Text(
-                text = "App v${BuildConfig.VERSION_NAME} • Configure LAN streaming, ABR caps, GitHub Releases & AltStore feed",
+                text = "App v${BuildConfig.VERSION_NAME} • Configure LAN streaming, ABR caps, GitHub Releases & iOS IPA signer feeds",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -218,7 +218,7 @@ fun SettingsScreen(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("video-dev/hls.js", "androidx/media", "altstoreio/AltStore").forEach { preset ->
+                    listOf("video-dev/hls.js", "androidx/media").forEach { preset ->
                         AssistChip(
                             onClick = {
                                 repoInput = preset
@@ -413,14 +413,14 @@ fun SettingsScreen(
             }
         }
 
-        // AltStore Companion Source Manifest
+        // Universal iOS IPA Signer Repo Feed
         item {
             SettingsCard(
-                title = "iOS IPA CI & AltStore Sideload Feed",
+                title = "iOS IPA CI & Signer Repo Feed",
                 icon = Icons.Rounded.Code
             ) {
                 Text(
-                    text = "Includes .github/workflows/build-ios-ipa.yml to build an unsigned .ipa on macos-latest and publish it to GitHub Releases. Download the .ipa or add this live LAN altstore.json source URL to sideload via AltStore.",
+                    text = "Includes .github/workflows/build-ios-ipa.yml to build an unsigned .ipa on macos-latest for ESign, FlareStore, Feather, Scarlet, Sideloadly, TrollStore, or AltStore. Download the .ipa from GitHub Releases or import this live LAN source.json URL.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -433,14 +433,14 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                val altUrl = "http://${diagnostics.localIpAddress}:${diagnostics.serverPort}/altstore.json"
+                val repoFeedUrl = "http://${diagnostics.localIpAddress}:${diagnostics.serverPort}/source.json"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = altUrl,
+                        text = repoFeedUrl,
                         style = MaterialTheme.typography.labelMedium,
                         color = BroadcastAmber,
                         modifier = Modifier.weight(1f),
@@ -450,11 +450,11 @@ fun SettingsScreen(
                     IconButton(
                         onClick = {
                             onUpdateConfig { it.copy(altStoreBundleId = altBundleInput.trim()) }
-                            clipboard.setText(AnnotatedString(altUrl))
-                            onShowMessage("AltStore feed URL copied")
+                            clipboard.setText(AnnotatedString(repoFeedUrl))
+                            onShowMessage("Signer repo URL copied")
                         }
                     ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy AltStore feed URL")
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy signer repo URL")
                     }
                 }
 
@@ -465,7 +465,7 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = {
                             clipboard.setText(AnnotatedString(altStoreJson))
-                            onShowMessage("AltStore JSON copied")
+                            onShowMessage("Repo source.json copied")
                         }
                     ) {
                         Text("Copy JSON")

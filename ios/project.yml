@@ -1,0 +1,30 @@
+name: BeamCast
+options:
+  bundleIdPrefix: com.beamcast
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+targets:
+  BeamCast:
+    type: application
+    platform: iOS
+    sources:
+      - path: BeamCast
+    info:
+      path: BeamCast/Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: BeamCast
+        PRODUCT_BUNDLE_IDENTIFIER: com.beamcast.ios.companion
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        GENERATE_INFOPLIST_FILE: NO

@@ -8,11 +8,11 @@ on:
         required: false
         default: "ios/BeamCast.xcodeproj"
       scheme:
-        description: "Xcode scheme to archive"
+        description: "Xcode scheme to build"
         required: false
         default: "BeamCast"
       release_tag:
-        description: "Git tag for GitHub Release (leave blank to use v1.0.<run_number>)"
+        description: "Git tag for GitHub Release (leave blank to use ios-v1.0.<run_number>)"
         required: false
         default: ""
   push:
@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   build-sideload-ipa:
-    name: Build Unsigned IPA for AltStore Sideloading
+    name: Build Unsigned IPA for Universal Signers
     runs-on: macos-latest
 
     steps:
@@ -52,31 +52,53 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "scheme=$SCHEME" >> "$GITHUB_OUTPUT"
+          echo "proj_path=$PROJ_PATH" >> "$GITHUB_OUTPUT"
           if [[ "$PROJ_PATH" == *.xcworkspace ]]; then
             echo "target_flag=-workspace $PROJ_PATH" >> "$GITHUB_OUTPUT"
           else
             echo "target_flag=-project $PROJ_PATH" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build unsigned iOS archive
+      - name: Prepare iOS app icon and generate Xcode project
         run: |
-          mkdir -p build/archive
-          xcodebuild archive \
+          if [ -f "app/src/main/res/drawable/app_icon_beamcast.jpg" ]; then
+            mkdir -p ios/BeamCast/Assets.xcassets/AppIcon.appiconset
+            sips -z 1024 1024 -s format png \
+              app/src/main/res/drawable/app_icon_beamcast.jpg \
+              --out ios/BeamCast/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          fi
+          if [ ! -e "${{ steps.project.outputs.proj_path }}" ] && [ -f "ios/project.yml" ]; then
+            if ! command -v xcodegen >/dev/null 2>&1; then
+              brew install xcodegen
+            fi
+            xcodegen generate --spec ios/project.yml
+          fi
+
+      - name: Build unsigned iOS app bundle
+        run: |
+          mkdir -p build/derived
+          xcodebuild clean build \
             ${{ steps.project.outputs.target_flag }} \
             -scheme "${{ steps.project.outputs.scheme }}" \
             -configuration Release \
             -sdk iphoneos \
-            -archivePath build/archive/BeamCast.xcarchive \
+            -destination "generic/platform=iOS" \
+            SYMROOT="$(pwd)/build/derived" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES
+            CODE_SIGNING_ALLOWED=NO
 
-      - name: Package Payload into sideloadable .ipa
+      - name: Package Payload into unsigned .ipa
         id: package
         run: |
+          APP_BUNDLE=$(find build/derived -maxdepth 3 -name "*.app" -type d | head -n 1)
+          if [ -z "$APP_BUNDLE" ]; then
+            echo "ERROR: Could not find compiled .app bundle in build/derived"
+            exit 1
+          fi
           mkdir -p build/ipa/Payload
-          cp -R build/archive/BeamCast.xcarchive/Products/Applications/*.app build/ipa/Payload/
+          cp -R "$APP_BUNDLE" build/ipa/Payload/
+          rm -rf build/ipa/Payload/*.app/_CodeSignature build/ipa/Payload/*.app/embedded.mobileprovision
           cd build/ipa
           zip -qry ../../BeamCast-ios-sideload.ipa Payload
           cd ../..
@@ -84,19 +106,19 @@ jobs:
           echo "ipa_size=$IPA_SIZE" >> "$GITHUB_OUTPUT"
           shasum -a 256 BeamCast-ios-sideload.ipa
 
-      - name: Generate AltStore source.json manifest
+      - name: Generate Universal Signer source.json manifest
         run: |
           VERSION="${{ steps.project.outputs.tag }}"
           VERSION="${VERSION#ios-v}"
           VERSION="${VERSION#v}"
           DATE_STR=$(date -u +"%Y-%m-%d")
-          cat <<EOF > altstore.json
+          cat <<EOF > source.json
           {
-            "name": "BeamCast Companion Source",
+            "name": "BeamCast iOS Releases",
             "identifier": "com.beamcast.ios.companion.source",
             "apps": [
               {
-                "name": "BeamCast Companion",
+                "name": "BeamCast",
                 "bundleIdentifier": "com.beamcast.ios.companion",
                 "developerName": "BeamCast",
                 "subtitle": "Web video browser & Chromecast/AirPlay caster",
@@ -106,7 +128,7 @@ jobs:
                   {
                     "version": "$VERSION",
                     "date": "$DATE_STR",
-                    "localizedDescription": "Built via GitHub Actions for AltStore sideloading.",
+                    "localizedDescription": "Unsigned iOS IPA compatible with ESign, FlareStore, Feather, Scarlet, Sideloadly, TrollStore, and AltStore.",
                     "downloadURL": "https://github.com/${{ github.repository }}/releases/download/${{ steps.project.outputs.tag }}/BeamCast-ios-sideload.ipa",
                     "size": ${{ steps.package.outputs.ipa_size }}
                   }
@@ -122,17 +144,19 @@ jobs:
           name: BeamCast-ios-sideload-ipa
           path: |
             BeamCast-ios-sideload.ipa
-            altstore.json
+            source.json
 
-      - name: Publish IPA & AltStore manifest to GitHub Releases
+      - name: Publish IPA & Signer manifest to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.project.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: "BeamCast iOS ${{ steps.project.outputs.tag }}"
           body: |
-            Automated iOS sideload build packaged as an unsigned `.ipa` for **AltStore / SideStore**.
-            1. Download `BeamCast-ios-sideload.ipa` from Assets below (or subscribe to `altstore.json`).
-            2. Open the downloaded `.ipa` in AltStore to sign with your Apple ID provisioning profile and install.
+            Unsigned iOS `.ipa` package compatible with **ESign, FlareStore, Feather, Scarlet, Sideloadly, TrollStore, AltStore**, and any IPA signer.
+
+            1. Download `BeamCast-ios-sideload.ipa` from Assets below (or import `source.json` into your signer's repo list).
+            2. Import the `.ipa` into **ESign**, **FlareStore**, **Feather**, or your preferred IPA signer to sign with your certificate/provisioning profile and install.
           files: |
             BeamCast-ios-sideload.ipa
-            altstore.json
+            source.json

@@ -76,21 +76,21 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `AltStore source JSON includes release asset download URL`() {
+    fun `Universal IPA signer source JSON includes release asset download URL`() {
         val repo = GitHubReleaseRepository()
-        val json = repo.buildAltStoreSourceJson(
+        val json = repo.buildIpaRepoSourceJson(
             config = DeveloperConfig(altStoreSourceTitle = "Test Source", altStoreBundleId = "com.test.cast"),
             release = GitHubReleaseInfo(
-                tagName = "v2.1.0",
+                tagName = "ios-v2.1.0",
                 title = "v2.1.0",
                 notes = "Added DLNA discovery",
                 publishedAt = "2026-12-12T00:00:00Z",
-                htmlUrl = "https://github.com/example/repo/releases/tag/v2.1.0",
+                htmlUrl = "https://github.com/example/repo/releases/tag/ios-v2.1.0",
                 isPrerelease = false,
                 assets = listOf(
                     ReleaseAsset(
                         name = "BeamCast.ipa",
-                        downloadUrl = "https://github.com/example/repo/releases/download/v2.1.0/BeamCast.ipa",
+                        downloadUrl = "https://github.com/example/repo/releases/download/ios-v2.1.0/BeamCast.ipa",
                         sizeBytes = 12345678L,
                         contentType = "application/octet-stream"
                     )
@@ -100,6 +100,7 @@ class ExampleUnitTest {
         assertTrue(json.contains("\"version\": \"2.1.0\""))
         assertTrue(json.contains("BeamCast.ipa"))
         assertTrue(json.contains("com.test.cast"))
+        assertTrue(json.contains("/source.json"))
     }
 
     @Test

@@ -41,5 +41,5 @@
     <string name="github_releases_title">GitHub Releases &amp; Updates</string>
     <string name="check_updates">Check GitHub Releases</string>
     <string name="open_release_browser">Open Release in Browser</string>
-    <string name="altstore_manifest_title">AltStore Companion Source</string>
+    <string name="altstore_manifest_title">Universal IPA Signer Source</string>
 </resources>

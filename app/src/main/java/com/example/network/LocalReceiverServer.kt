@@ -229,8 +229,8 @@ class LocalReceiverServer(
                     }.toString()
                     writeHttpResponse(output, 200, "application/json", statusJson.toByteArray(StandardCharsets.UTF_8))
                 }
-                path == "/altstore.json" -> {
-                    val json = gitHubRepo.buildAltStoreSourceJson(currentConfig, latestRelease)
+                path == "/source.json" || path == "/altstore.json" -> {
+                    val json = gitHubRepo.buildIpaRepoSourceJson(currentConfig, latestRelease)
                     writeHttpResponse(output, 200, "application/json", json.toByteArray(StandardCharsets.UTF_8))
                 }
                 path == "/install" -> {
