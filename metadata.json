@@ -1,0 +1,6 @@
+{
+  "name": "BeamCast",
+  "description": "Sender and receiver web video casting app with browser stream detection, adaptive bitrate playback, subtitle support, local network receiver server, Chromecast and AirPlay discovery, and GitHub release updates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

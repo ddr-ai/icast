@@ -1,0 +1,42 @@
+<resources>
+    <string name="app_name">BeamCast</string>
+
+    <!-- Navigation -->
+    <string name="nav_browser">Browser</string>
+    <string name="nav_devices">Devices</string>
+    <string name="nav_receiver">TV Receiver</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Modes -->
+    <string name="mode_sender">Sender</string>
+    <string name="mode_receiver">TV Receiver</string>
+
+    <!-- Browser & Sniffer -->
+    <string name="url_bar_hint">Enter web URL or media stream (.m3u8, .mpd, .mp4)</string>
+    <string name="detected_streams_title">Detected Media Streams</string>
+    <string name="cast_now">Cast</string>
+    <string name="play_receiver">Play on TV</string>
+    <string name="pick_local_video">Cast Local Video</string>
+    <string name="pick_local_subtitle">Load Subtitle (.vtt / .srt)</string>
+    <string name="no_streams_detected">Browse a media page or tap a quick test stream below to detect HLS, DASH, or MP4 feeds.</string>
+
+    <!-- Devices & Discovery -->
+    <string name="scanning_devices">Scanning LAN via mDNS &amp; SSDP…</string>
+    <string name="scan_devices">Scan Network</string>
+    <string name="manual_connect">Manual IP</string>
+    <string name="web_receiver_title">Smart TV Web Receiver</string>
+    <string name="web_receiver_subtitle">Open this URL on any Smart TV, Fire TV, Roku, or desktop browser on the same Wi-Fi</string>
+    <string name="no_devices_found">No receivers discovered yet. Start a scan or open the Web Receiver URL on your TV.</string>
+
+    <!-- Remote & Playback -->
+    <string name="remote_controls">Remote Playback</string>
+    <string name="quality_auto">Auto (ABR)</string>
+    <string name="subtitles_off">Subtitles Off</string>
+
+    <!-- Settings & GitHub Releases -->
+    <string name="settings_title">Developer &amp; Receiver Settings</string>
+    <string name="github_releases_title">GitHub Releases &amp; Updates</string>
+    <string name="check_updates">Check GitHub Releases</string>
+    <string name="open_release_browser">Open Release in Browser</string>
+    <string name="altstore_manifest_title">AltStore Companion Source</string>
+</resources>
