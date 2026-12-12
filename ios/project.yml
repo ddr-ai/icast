@@ -28,3 +28,11 @@ targets:
         CODE_SIGN_IDENTITY: ""
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         GENERATE_INFOPLIST_FILE: NO
+
+schemes:
+  BeamCast:
+    build:
+      targets:
+        BeamCast: all
+    archive:
+      config: Release

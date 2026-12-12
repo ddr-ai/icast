@@ -71,13 +71,19 @@ jobs:
             if ! command -v xcodegen >/dev/null 2>&1; then
               brew install xcodegen
             fi
-            xcodegen generate --spec ios/project.yml
+            (cd ios && xcodegen generate)
           fi
+          if [ ! -e "${{ steps.project.outputs.proj_path }}" ]; then
+            echo "ERROR: Xcode project not found at ${{ steps.project.outputs.proj_path }}"
+            ls -la . ios
+            exit 1
+          fi
+          xcodebuild -list ${{ steps.project.outputs.target_flag }}
 
       - name: Build unsigned iOS app bundle
         run: |
           mkdir -p build/derived
-          xcodebuild clean build \
+          xcodebuild build \
             ${{ steps.project.outputs.target_flag }} \
             -scheme "${{ steps.project.outputs.scheme }}" \
             -configuration Release \
